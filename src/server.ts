@@ -208,7 +208,6 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
             bundleVersion: args.bundle_version,
             question: args.question,
             k: args.k,
-            threshold: args.threshold,
             consistent: args.consistent,
           },
           { signal: ctx.mcpReq.signal },
@@ -217,7 +216,6 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
           hit: res.candidates.length > 0,
           cache_id: res.cacheId,
           encrypted: res.encrypted,
-          threshold_applied: res.thresholdApplied,
           ...(res.reason !== undefined ? { reason: res.reason } : {}),
           candidates: res.candidates.map(mapCandidate),
         };
@@ -261,7 +259,6 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
             fromVersion: args.from_version,
             toVersion: args.to_version,
             question: args.question,
-            threshold: args.threshold,
           },
           { signal: ctx.mcpReq.signal },
         );
@@ -269,7 +266,6 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
           cache_id: res.cacheId,
           encrypted: res.encrypted,
           question: res.question,
-          threshold: res.threshold,
           ...(res.answerChanged !== undefined ? { answer_changed: res.answerChanged } : {}),
           from: mapDiffSide(res.from),
           to: mapDiffSide(res.to),

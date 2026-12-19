@@ -99,7 +99,6 @@ function createMockFetch(opts?: { encrypted?: boolean }) {
       return jsonResp({
         cache_id: cacheId,
         encrypted,
-        threshold_applied: 0.85,
         candidates: hit
           ? [
               {
@@ -127,7 +126,6 @@ function createMockFetch(opts?: { encrypted?: boolean }) {
         cache_id: cacheId,
         encrypted,
         question: q,
-        threshold: 0.85,
         from: {
           bundle_version: fromVer,
           candidate: fromHit
@@ -433,6 +431,8 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
         encrypted: true,
         candidates: [{ answer: "May 14", matched_by: "exact_text" }],
       });
+      expect(gotV1.structuredContent).not.toHaveProperty("threshold_applied");
+      expect(mock.recordedCalls.at(-1)?.body).not.toHaveProperty("threshold");
 
       // 5. cache_diff across v1 and v2 (encrypted local answer_changed)
       await conn.client.callTool({
@@ -459,6 +459,8 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
         from: { candidate: { answer: "May 14" } },
         to: { candidate: { answer: "May 28" } },
       });
+      expect(diff.structuredContent).not.toHaveProperty("threshold");
+      expect(mock.recordedCalls.at(-1)?.body).not.toHaveProperty("threshold");
 
       // 6. cache_list_entries (with all_versions=true omits bundle_version & decrypts!)
       const entries = await conn.client.callTool({

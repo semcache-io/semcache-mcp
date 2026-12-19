@@ -33,12 +33,6 @@ export const cacheGetInputSchema = z.object({
     .max(20)
     .optional()
     .describe("Maximum number of matched candidates to return (default 1)."),
-  threshold: z
-    .number()
-    .min(0)
-    .max(1)
-    .optional()
-    .describe("Optional match confidence threshold between 0 and 1."),
   consistent: z
     .boolean()
     .optional()
@@ -49,7 +43,6 @@ export const cacheGetOutputSchema = z.object({
   hit: z.boolean(),
   cache_id: z.string(),
   encrypted: z.boolean(),
-  threshold_applied: z.number(),
   reason: z.enum(["no_entries", "no_match"]).optional(),
   candidates: z.array(candidateSchema),
 });
@@ -118,19 +111,12 @@ export const cacheDiffInputSchema = z.object({
   from_version: z.string().min(1).describe("Baseline bundle version."),
   to_version: z.string().min(1).describe("Target bundle version to compare against."),
   question: z.string().min(1).describe("Question to compare across both versions."),
-  threshold: z
-    .number()
-    .min(0)
-    .max(1)
-    .optional()
-    .describe("Optional match confidence threshold between 0 and 1."),
 });
 
 export const cacheDiffOutputSchema = z.object({
   cache_id: z.string(),
   encrypted: z.boolean(),
   question: z.string(),
-  threshold: z.number(),
   answer_changed: z.boolean().optional(),
   from: diffSideSchema,
   to: diffSideSchema,
