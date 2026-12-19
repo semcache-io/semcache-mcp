@@ -1,12 +1,37 @@
 # @semcache/mcp
 
+[![CI](https://github.com/semcache-io/semcache-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/semcache-io/semcache-mcp/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/%40semcache%2Fmcp.svg)](https://www.npmjs.com/package/@semcache/mcp)
+[![MCP 2026-07-28](https://img.shields.io/badge/MCP-2026--07--28-black.svg)](https://modelcontextprotocol.io)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Official [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for [Semcache](https://semcache.io) — built on the MCP **`2026-07-28`** specification (`@modelcontextprotocol/server` v2, automatically backward-compatible with `2025-11-25` clients) and [`@semcache/sdk`](https://github.com/semcache-io/semcache-typescript).
 
 Let coding agents and multi-step AI agent workflows look up cached answers, compare answers across document revisions (`cache_diff`), inspect bundles and entries, store verified answers with TTLs, and use local client-side AES-256-GCM encryption without decryption keys ever leaving your machine.
 
-> **Tip:** Use MCP for coding/debugging agents and expensive multi-step research workflows. For low-latency hot-path LLM caching inside production apps, wrap model calls directly in code with [`@semcache/sdk`](https://github.com/semcache-io/semcache-typescript), [`semcache-sdk`](https://github.com/semcache-io/semcache-python), [`semcache-rust`](https://github.com/semcache-io/semcache-rust), or [`semcache-go`](https://github.com/semcache-io/semcache-go).
+> **When to use MCP vs. an SDK:** Use `@semcache/mcp` for coding/debugging agents and expensive multi-step research workflows. For low-latency hot-path LLM caching inside production apps, wrap model calls directly in code with [`@semcache/sdk`](https://github.com/semcache-io/semcache-typescript), [`semcache-sdk` (Python)](https://github.com/semcache-io/semcache-python), [`semcache-sdk` (Rust)](https://github.com/semcache-io/semcache-rust), or [`semcache-go`](https://github.com/semcache-io/semcache-go).
 
-## Quickstart (MCP client config)
+## Quickstart
+
+### Claude Code
+
+```bash
+claude mcp add --transport stdio \
+  -e SEMCACHE_API_KEY=semc_... \
+  -e SEMCACHE_CACHE_ID=01960000-0000-7000-8000-000000000001 \
+  semcache -- npx -y @semcache/mcp
+```
+
+### Codex CLI
+
+```bash
+codex mcp add semcache \
+  --env SEMCACHE_API_KEY=semc_... \
+  --env SEMCACHE_CACHE_ID=01960000-0000-7000-8000-000000000001 \
+  -- npx -y @semcache/mcp
+```
+
+### Cursor / Claude Desktop / Windsurf / Generic MCP JSON
 
 ```json
 {
@@ -22,6 +47,33 @@ Let coding agents and multi-step AI agent workflows look up cached answers, comp
   }
 }
 ```
+
+## Copyable Prompt for Your AI Agent
+
+Paste this into your agent chat, `AGENTS.md`, or `CLAUDE.md` so your coding or research agent uses the Semcache MCP tools reliably:
+
+```text
+You have access to the Semcache MCP server (`semcache`). Follow these rules when working with cached answers:
+
+1. Check `semcache://config` first if you need to confirm the active region, default `cache_id`, encryption status, or whether the server is in read-only mode.
+2. Before running expensive multi-step research or re-analyzing a known document bundle, call `cache_get` with the relevant `bundle_id`, `bundle_version`, and question.
+3. Never overwrite answers for an older document revision in place. When source files change, compute a deterministic fingerprint with `compute_bundle_version` from `(name, content)` pairs and store/query under the new `bundle_version`.
+4. To compare how an answer changed between two document revisions, call `cache_diff` with `from_version` and `to_version` (or invoke the `compare-bundle-versions` prompt).
+5. To inspect cache state without flooding context, start with `cache_list_bundles`, `cache_bundle_versions`, or `cache_list_entries` with metadata only, and pass `include_answers: true` or a wildcard `match` pattern only when needed.
+6. Only store verified, reusable answers with `cache_set`, and pass an explicit `expire_in_seconds` TTL unless a server default TTL is configured. Never store credentials, unverified guesses, or user-private data in a shared bundle.
+7. If a tool returns a `wrong_region` error, stop and report the region/endpoint hint from the error instead of retrying blindly.
+```
+
+### Copyable Setup Prompt (Ask Your Agent to Configure `@semcache/mcp`)
+
+```text
+Configure the official Semcache MCP server (`@semcache/mcp`) for this workspace using stdio transport (`npx -y @semcache/mcp`).
+Read `SEMCACHE_API_KEY` and `SEMCACHE_CACHE_ID` from environment variables (never hardcode secrets in committed config files).
+If this workspace should only inspect caches and never write or delete entries, pass `--read-only`.
+Verify the server starts cleanly (`npx -y @semcache/mcp --version`) and test reading the `semcache://config` resource.
+```
+
+## Configuration Recipes
 
 ### Safe read-only mode
 
@@ -101,6 +153,18 @@ serveStdio(() =>
   }),
 );
 ```
+
+## Official Semcache Packages
+
+| Package | Registry | Repo |
+|---|---|---|
+| TypeScript SDK (`@semcache/sdk`) | [npm](https://www.npmjs.com/package/@semcache/sdk) | [semcache-io/semcache-typescript](https://github.com/semcache-io/semcache-typescript) |
+| Python SDK (`semcache-sdk`) | [PyPI](https://pypi.org/project/semcache-sdk/) | [semcache-io/semcache-python](https://github.com/semcache-io/semcache-python) |
+| Rust SDK (`semcache-sdk`) | [crates.io](https://crates.io/crates/semcache-sdk) | [semcache-io/semcache-rust](https://github.com/semcache-io/semcache-rust) |
+| Go SDK (`semcache-go`) | [pkg.go.dev](https://pkg.go.dev/github.com/semcache-io/semcache-go) | [semcache-io/semcache-go](https://github.com/semcache-io/semcache-go) |
+| MCP Server (`@semcache/mcp`) | [npm](https://www.npmjs.com/package/@semcache/mcp) | [semcache-io/semcache-mcp](https://github.com/semcache-io/semcache-mcp) |
+
+Documentation: [semcache.io/docs](https://semcache.io/docs)
 
 ## License
 
