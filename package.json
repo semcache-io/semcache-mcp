@@ -7,7 +7,7 @@
   "homepage": "https://semcache.io",
   "repository": {
     "type": "git",
-    "url": "https://github.com/semcache-io/semcache-mcp.git"
+    "url": "git+https://github.com/semcache-io/semcache-mcp.git"
   },
   "bugs": {
     "url": "https://github.com/semcache-io/semcache-mcp/issues"
