@@ -65,5 +65,7 @@ jobs:
       - name: Test
         run: pnpm test
 
-      - name: Publish to npm via OIDC Trusted Publishing
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --provenance --access public
