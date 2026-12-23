@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Keyring } from "@semcache/sdk";
 import { describe, expect, it } from "vitest";
 import {
@@ -11,6 +14,7 @@ import {
   validateUuid,
 } from "../../src/index.js";
 
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const SAMPLE_CID = "01960000-0000-7000-8000-000000000001";
 
 describe("semcache-mcp configuration and CLI parsing", () => {
@@ -100,5 +104,30 @@ describe("semcache-mcp configuration and CLI parsing", () => {
     expect(serialized).not.toContain(k1);
     expect(serialized).not.toContain(k2);
     expect(validateUuid("cache_id", `  ${SAMPLE_CID}  `)).toBe(SAMPLE_CID);
+  });
+
+  it("should keep package.json, SERVER_VERSION, and MCP Registry server.json aligned", () => {
+    const pkg = JSON.parse(readFileSync(resolve(REPO_ROOT, "package.json"), "utf-8")) as {
+      name: string;
+      version: string;
+      mcpName?: string;
+    };
+    const server = JSON.parse(readFileSync(resolve(REPO_ROOT, "server.json"), "utf-8")) as {
+      name: string;
+      description: string;
+      version: string;
+      packages: Array<{ registryType: string; identifier: string; version: string }>;
+    };
+
+    expect(pkg.version).toBe(SERVER_VERSION);
+    expect(server.version).toBe(pkg.version);
+    expect(pkg.mcpName).toBe(server.name);
+    expect(server.description.length).toBeGreaterThan(0);
+    expect(server.description.length).toBeLessThanOrEqual(100);
+    expect(server.packages[0]).toMatchObject({
+      registryType: "npm",
+      identifier: pkg.name,
+      version: pkg.version,
+    });
   });
 });

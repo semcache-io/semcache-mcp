@@ -1,6 +1,7 @@
 {
   "name": "@semcache/mcp",
-  "version": "0.2.0",
+  "version": "0.2.1",
+  "mcpName": "io.github.semcache-io/semcache-mcp",
   "description": "Official Model Context Protocol (MCP) server for Semcache semantic caching with optional local client-side AES-256-GCM encryption.",
   "license": "MIT",
   "author": "Oonga Studio LTD",

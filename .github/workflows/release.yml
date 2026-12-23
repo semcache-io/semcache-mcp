@@ -12,6 +12,8 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.41
 
     steps:
       - name: Checkout
@@ -28,12 +30,24 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
-      - name: Verify tag matches package.json and dependency specifiers
+      - name: Verify tag matches package.json, server.json, and dependency specifiers
         run: |
           PKG_VERSION=$(node -p "require('./package.json').version")
           TAG_VERSION="${GITHUB_REF_NAME#v}"
           if [ "$PKG_VERSION" != "$TAG_VERSION" ]; then
             echo "Tag v${TAG_VERSION} does not match package.json version ${PKG_VERSION}"
+            exit 1
+          fi
+          SERVER_VERSION=$(node -p "require('./server.json').version")
+          SERVER_PKG_VERSION=$(node -p "require('./server.json').packages[0].version")
+          MCP_NAME=$(node -p "require('./package.json').mcpName")
+          SERVER_NAME=$(node -p "require('./server.json').name")
+          if [ "$SERVER_VERSION" != "$TAG_VERSION" ] || [ "$SERVER_PKG_VERSION" != "$TAG_VERSION" ]; then
+            echo "server.json versions (${SERVER_VERSION}, ${SERVER_PKG_VERSION}) do not match tag v${TAG_VERSION}"
+            exit 1
+          fi
+          if [ "$MCP_NAME" != "$SERVER_NAME" ]; then
+            echo "package.json mcpName (${MCP_NAME}) does not match server.json name (${SERVER_NAME})"
             exit 1
           fi
           SDK_SPEC=$(node -p "require('./package.json').dependencies['@semcache/sdk']")
@@ -69,3 +83,66 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --provenance --access public
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+          archive="mcp-publisher_${os}_${arch}.tar.gz"
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+
+          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
+          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+          rm -f "$archive" "$archive.sigstore.json"
+
+      - name: Wait for npm versions in server.json
+        timeout-minutes: 10
+        run: |
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs'
+          import { setTimeout as sleep } from 'node:timers/promises'
+
+          const server = JSON.parse(readFileSync('server.json', 'utf8'))
+          const { packages = [] } = server
+          const npm = 'https://registry.npmjs.org'
+          for (const { registryType, identifier, version, registryBaseUrl } of packages) {
+            if (registryType !== 'npm') continue
+            if (registryBaseUrl && registryBaseUrl !== npm) throw Error('Expected public npm')
+            if (!identifier || !version) throw Error('Missing npm package name or version')
+            const url = npm + '/' + encodeURIComponent(identifier) + '/' + encodeURIComponent(version)
+            console.log('Checking', url)
+            while (true) {
+              const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10000) })
+              if (res.status === 404) {
+                await res.body.cancel()
+                await sleep(15000)
+                continue
+              }
+              if (!res.ok) throw Error('npm returned HTTP ' + res.status)
+              const meta = await res.json()
+              if (meta.name !== identifier || meta.version !== version) {
+                throw Error('Expected an exact npm release')
+              }
+              if (meta.mcpName !== server.name) {
+                throw Error(`Expected mcpName ${server.name}, got ${meta.mcpName}`)
+              }
+              break
+            }
+          }
+          JS
+
+      - name: Authenticate to MCP Registry
+        run: ./mcp-publisher login github-oidc
+
+      - name: Publish server to MCP Registry
+        run: ./mcp-publisher publish

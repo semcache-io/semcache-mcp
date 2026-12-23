@@ -1,0 +1,74 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.semcache-io/semcache-mcp",
+  "title": "Semcache",
+  "description": "Verified semantic and exact LLM answer caching by versioned document bundle.",
+  "websiteUrl": "https://semcache.io",
+  "icons": [
+    {
+      "src": "https://semcache.io/semcache-mark-120.png",
+      "mimeType": "image/png",
+      "sizes": ["120x120"]
+    },
+    {
+      "src": "https://semcache.io/mark.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": ["any"]
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/semcache-io/semcache-mcp",
+    "source": "github",
+    "id": "1503501003"
+  },
+  "version": "0.2.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@semcache/mcp",
+      "version": "0.2.1",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "SEMCACHE_API_KEY",
+          "description": "Scoped Semcache API key from console.semcache.io",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "SEMCACHE_CACHE_ID",
+          "description": "Optional default cache UUID when tool calls omit cache_id",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "SEMCACHE_REGION",
+          "description": "Optional single-region API slug (e.g. eu-central-1)",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "SEMCACHE_ENCRYPTION_KEY",
+          "description": "Optional base64 32-byte key for local client-side AES-256-GCM encryption",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "SEMCACHE_READ_ONLY",
+          "description": "Set to true to expose read-only tools only and omit write/delete tools",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}
