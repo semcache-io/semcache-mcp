@@ -753,4 +753,73 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
       await conn.close();
     }
   });
+
+  it("should format unavailable miss reasons cleanly on cache_get and cache_diff", async () => {
+    const unavailableFetch: typeof globalThis.fetch = async (input) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname.endsWith("/get")) {
+        return jsonResp({
+          cache_id: CACHE_ID,
+          encrypted: false,
+          candidates: [],
+          reason: "unavailable",
+        });
+      }
+      if (url.pathname.endsWith("/diff")) {
+        return jsonResp({
+          cache_id: CACHE_ID,
+          encrypted: false,
+          question: "Q?",
+          from: { bundle_version: "v1", reason: "unavailable" },
+          to: { bundle_version: "v2", reason: "no_match" },
+        });
+      }
+      return jsonResp({ kind: "not_found", detail: "unhandled" }, 404);
+    };
+
+    const conn = await connectClient(
+      {
+        apiKey: "semc_test",
+        endpoint: "https://api.semcache.io",
+        defaultCacheId: CACHE_ID,
+        fetch: unavailableFetch,
+      },
+      { pin: "2026-07-28" },
+    );
+    try {
+      const got = await conn.client.callTool({
+        name: "cache_get",
+        arguments: { bundle_id: "b1", question: "Q?" },
+      });
+      expect(got.isError).not.toBe(true);
+      expect(got.structuredContent).toEqual({
+        hit: false,
+        cache_id: CACHE_ID,
+        encrypted: false,
+        reason: "unavailable",
+        candidates: [],
+      });
+      const gotText = (got.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
+      expect(gotText).toBe("Cache MISS (semantic matching temporarily unavailable).");
+
+      const diff = await conn.client.callTool({
+        name: "cache_diff",
+        arguments: { bundle_id: "b1", from_version: "v1", to_version: "v2", question: "Q?" },
+      });
+      expect(diff.isError).not.toBe(true);
+      expect(diff.structuredContent).toEqual({
+        cache_id: CACHE_ID,
+        encrypted: false,
+        question: "Q?",
+        from: { bundle_version: "v1", reason: "unavailable" },
+        to: { bundle_version: "v2", reason: "no_match" },
+      });
+      const diffText = (diff.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
+      expect(diffText).toContain(
+        "Comparison incomplete (semantic matching was temporarily unavailable for one or both versions).",
+      );
+    } finally {
+      await conn.close();
+    }
+  });
 });

@@ -43,7 +43,7 @@ export const cacheGetOutputSchema = z.object({
   hit: z.boolean(),
   cache_id: z.string(),
   encrypted: z.boolean(),
-  reason: z.enum(["no_entries", "no_match"]).optional(),
+  reason: z.enum(["no_entries", "no_match", "unavailable"]).optional(),
   candidates: z.array(candidateSchema),
 });
 
@@ -105,7 +105,7 @@ export const diffSideSchema = z.object({
   bundle_version: z.string(),
   candidate: candidateSchema.optional(),
   answer_digest: z.string().optional(),
-  reason: z.enum(["no_entries", "no_match"]).optional(),
+  reason: z.enum(["no_entries", "no_match", "unavailable"]).optional(),
 });
 
 export const cacheDiffInputSchema = z.object({

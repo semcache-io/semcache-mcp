@@ -55,12 +55,29 @@ function mapCandidate(c: Candidate) {
   };
 }
 
+type MissReason = "no_entries" | "no_match" | "unavailable";
+
+function normalizeMissReason(reason: string | undefined): MissReason | undefined {
+  if (reason === "no_entries" || reason === "no_match" || reason === "unavailable") {
+    return reason;
+  }
+  return undefined;
+}
+
+function formatMissText(reason: MissReason | undefined): string {
+  if (reason === "unavailable") {
+    return "Cache MISS (semantic matching temporarily unavailable).";
+  }
+  return `Cache MISS${reason ? ` (${reason})` : ""}.`;
+}
+
 function mapDiffSide(side: DiffSide) {
+  const reason = normalizeMissReason(side.reason);
   return {
     bundle_version: side.bundleVersion,
     ...(side.candidate ? { candidate: mapCandidate(side.candidate) } : {}),
     ...(side.answerDigest !== undefined ? { answer_digest: side.answerDigest } : {}),
-    ...(side.reason !== undefined ? { reason: side.reason } : {}),
+    ...(reason !== undefined ? { reason } : {}),
   };
 }
 
@@ -253,18 +270,19 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
             config.apiKey,
           );
         }
+        const reason = normalizeMissReason(res.reason);
         const structured = {
           hit: res.candidates.length > 0,
           cache_id: res.cacheId,
           encrypted: res.encrypted,
-          ...(res.reason !== undefined ? { reason: res.reason } : {}),
+          ...(reason !== undefined ? { reason } : {}),
           candidates: res.candidates.map(mapCandidate),
         };
         const text = structured.hit
           ? structured.candidates.length > 1
             ? `Cache HIT (${structured.candidates[0]!.matched_by}): ${structured.candidates[0]!.answer}\n${JSON.stringify(structured, null, 2)}`
             : `Cache HIT (${structured.candidates[0]!.matched_by}): ${structured.candidates[0]!.answer}`
-          : `Cache MISS${structured.reason ? ` (${structured.reason})` : ""}.`;
+          : formatMissText(reason);
         return {
           content: [{ type: "text", text }],
           structuredContent: structured,
@@ -321,20 +339,25 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
             config.apiKey,
           );
         }
+        const from = mapDiffSide(res.from);
+        const to = mapDiffSide(res.to);
         const structured = {
           cache_id: res.cacheId,
           encrypted: res.encrypted,
           question: res.question,
           ...(res.answerChanged !== undefined ? { answer_changed: res.answerChanged } : {}),
-          from: mapDiffSide(res.from),
-          to: mapDiffSide(res.to),
+          from,
+          to,
         };
+        const hasUnavailableSide = from.reason === "unavailable" || to.reason === "unavailable";
         const statusText =
           structured.answer_changed === true
             ? "Answer CHANGED between versions."
             : structured.answer_changed === false
               ? "Answer UNCHANGED between versions."
-              : "Comparison incomplete (one or both versions had no matching answer).";
+              : hasUnavailableSide
+                ? "Comparison incomplete (semantic matching was temporarily unavailable for one or both versions)."
+                : "Comparison incomplete (one or both versions had no matching answer).";
         return {
           content: [{ type: "text", text: `${statusText}\n${JSON.stringify(structured, null, 2)}` }],
           structuredContent: structured,

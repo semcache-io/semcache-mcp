@@ -94,9 +94,9 @@ Pass `--read-only` (or set `SEMCACHE_READ_ONLY=true`) to omit all write and dele
 }
 ```
 
-### Local client-side encryption (zero-knowledge)
+### Local client-side answer encryption
 
-For encrypted caches, set `SEMCACHE_ENCRYPTION_KEY` (base64-encoded 32-byte AES-256 key) and optionally `SEMCACHE_PREVIOUS_ENCRYPTION_KEYS` (comma-separated rotated previous keys). Encryption and decryption happen locally inside this MCP process; keys are never transmitted to Semcache.
+For encrypted caches, set `SEMCACHE_ENCRYPTION_KEY` (base64-encoded 32-byte AES-256 key) and optionally `SEMCACHE_PREVIOUS_ENCRYPTION_KEYS` (comma-separated rotated previous keys). Encryption and decryption happen locally inside this MCP process; keys are never transmitted to Semcache. Semcache still sees question text, bundle IDs, versions, encrypted answer size, and a per-cache equality digest (used to check whether two answers in the same cache match without reading them).
 
 ### Multi-region
 
