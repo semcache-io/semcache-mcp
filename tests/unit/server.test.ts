@@ -19,16 +19,22 @@ function createMockFetch(opts?: { encrypted?: boolean }) {
     string,
     { bundle_id: string; bundle_version: string; question: string; answer: string; revision: number }
   >();
-  const recordedCalls: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
+  const recordedCalls: Array<{
+    method: string;
+    path: string;
+    headers: Headers;
+    body?: Record<string, unknown>;
+  }> = [];
 
   const fetchImpl: typeof globalThis.fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     const method = init?.method ?? "GET";
+    const headers = new Headers(init?.headers);
     const body =
       typeof init?.body === "string" && init.body.length > 0
         ? (JSON.parse(init.body) as Record<string, unknown>)
         : undefined;
-    recordedCalls.push({ method, path: url.pathname, body });
+    recordedCalls.push({ method, path: url.pathname, headers, body });
 
     if (method === "GET" && url.pathname === "/v1/regions") {
       return jsonResp({
@@ -281,10 +287,12 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
         "compute_bundle_version",
         "list_regions",
       ]);
-      // Every tool advertises an outputSchema
+      // Every tool advertises an outputSchema, and cache_set declares destructiveHint: true
       for (const tool of tools.tools) {
         expect(tool.outputSchema, `${tool.name} missing outputSchema`).toBeDefined();
       }
+      const cacheSetTool = tools.tools.find((t) => t.name === "cache_set");
+      expect(cacheSetTool?.annotations?.destructiveHint).toBe(true);
     } finally {
       await pinned.close();
     }
@@ -380,10 +388,12 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
       expect(prompt.messages).toHaveLength(1);
       expect(JSON.stringify(prompt.messages[0])).toContain("cache_diff");
 
-      // 1. list_regions
+      // 1. list_regions (content[0].text includes endpoints + structured data)
       const regs = await conn.client.callTool({ name: "list_regions", arguments: {} });
       expect(regs.isError).not.toBe(true);
       expect((regs.structuredContent as { regions: unknown[] }).regions).toHaveLength(2);
+      expect(JSON.stringify(regs.content)).toContain("https://eu-central-1.api.semcache.io");
+      expect(mock.recordedCalls.at(-1)?.headers.get("user-agent")).toMatch(/^semcache-mcp\//);
 
       // 2. compute_bundle_version (exact cross-SDK SHA-256 hash)
       const bv = await conn.client.callTool({
@@ -473,18 +483,23 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
         },
       });
       expect((entries.structuredContent as { items: unknown[] }).items).toHaveLength(2);
+      expect(JSON.stringify(entries.content)).toContain("When is payment due?");
+      expect(JSON.stringify(entries.content)).toContain("May 28");
       expect(mock.recordedCalls.at(-1)?.body?.bundle_version).toBeUndefined();
 
-      // 7. cache_list_bundles & 8. cache_bundle_versions
+      // 7. cache_list_bundles & 8. cache_bundle_versions (items included in content[0].text)
       const bundles = await conn.client.callTool({ name: "cache_list_bundles", arguments: {} });
       expect((bundles.structuredContent as { items: Array<{ bundle_id: string }> }).items[0]?.bundle_id).toBe(
         "invoice-1042",
       );
+      expect(JSON.stringify(bundles.content)).toContain("invoice-1042");
       const versions = await conn.client.callTool({
         name: "cache_bundle_versions",
         arguments: { bundle_id: "invoice-1042" },
       });
       expect((versions.structuredContent as { items: unknown[] }).items).toHaveLength(2);
+      const versionsText = (versions.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
+      expect(versionsText).toContain('"v2"');
 
       // 9. cache_delete & 10. cache_delete_bundle
       const delEntry = await conn.client.callTool({
@@ -543,7 +558,7 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
     }
   });
 
-  it("should warn clearly when reading an encrypted cache without SEMCACHE_ENCRYPTION_KEY", async () => {
+  it("should fail closed on encryption mismatches and surface wrong-key decryption failures", async () => {
     const mock = createMockFetch({ encrypted: true });
     mock.entries.set(`${CACHE_ID}|b1|default|Q?`, {
       bundle_id: "b1",
@@ -552,7 +567,7 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
       answer: "ciphertext-base64",
       revision: 1,
     });
-    const conn = await connectClient(
+    const connNoKey = await connectClient(
       {
         apiKey: "semc_test",
         endpoint: "https://api.semcache.io",
@@ -562,19 +577,178 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
       { pin: "2026-07-28" },
     );
     try {
-      const got = await conn.client.callTool({
+      const got = await connNoKey.client.callTool({
         name: "cache_get",
         arguments: { bundle_id: "b1", question: "Q?" },
       });
-      expect(got.isError).not.toBe(true);
+      expect(got.isError).toBe(true);
+      expect(got.structuredContent).toBeUndefined();
       expect(JSON.stringify(got.content)).toContain("SEMCACHE_ENCRYPTION_KEY");
+      expect(JSON.stringify(got.content)).not.toContain("ciphertext-base64");
 
-      const listed = await conn.client.callTool({
+      const diffRes = await connNoKey.client.callTool({
+        name: "cache_diff",
+        arguments: { bundle_id: "b1", from_version: "default", to_version: "v2", question: "Q?" },
+      });
+      expect(diffRes.isError).toBe(true);
+      expect(diffRes.structuredContent).toBeUndefined();
+
+      const listed = await connNoKey.client.callTool({
         name: "cache_list_entries",
         arguments: { bundle_id: "b1", include_answers: true },
       });
-      expect(listed.isError).not.toBe(true);
+      expect(listed.isError).toBe(true);
+      expect(listed.structuredContent).toBeUndefined();
       expect(JSON.stringify(listed.content)).toContain("SEMCACHE_ENCRYPTION_KEY");
+
+      // Metadata-only listing without answers still works without a keyring.
+      const meta = await connNoKey.client.callTool({
+        name: "cache_list_entries",
+        arguments: { bundle_id: "b1", include_answers: false },
+      });
+      expect(meta.isError).not.toBe(true);
+      expect((meta.structuredContent as { items: unknown[] }).items).toHaveLength(1);
+    } finally {
+      await connNoKey.close();
+    }
+
+    // Wrong keyring must return explicit isError diagnostic instead of silent Cache MISS.
+    const wrongRing = new Keyring(Keyring.generateKey());
+    const connWrongKey = await connectClient(
+      {
+        apiKey: "semc_test",
+        endpoint: "https://api.semcache.io",
+        defaultCacheId: CACHE_ID,
+        keyring: wrongRing,
+        fetch: mock.fetchImpl,
+      },
+      { pin: "2026-07-28" },
+    );
+    try {
+      const gotWrong = await connWrongKey.client.callTool({
+        name: "cache_get",
+        arguments: { bundle_id: "b1", question: "Q?" },
+      });
+      expect(gotWrong.isError).toBe(true);
+      expect(JSON.stringify(gotWrong.content)).toMatch(/decryption failed/i);
+
+      const diffWrong = await connWrongKey.client.callTool({
+        name: "cache_diff",
+        arguments: { bundle_id: "b1", from_version: "default", to_version: "v2", question: "Q?" },
+      });
+      expect(diffWrong.isError).toBe(true);
+      expect(JSON.stringify(diffWrong.content)).toMatch(/could not be decrypted/i);
+
+      const listWrong = await connWrongKey.client.callTool({
+        name: "cache_list_entries",
+        arguments: { bundle_id: "b1", include_answers: true },
+      });
+      expect(listWrong.isError).toBe(true);
+      expect(JSON.stringify(listWrong.content)).toMatch(/could not be decrypted/i);
+    } finally {
+      await connWrongKey.close();
+    }
+
+    // Plaintext cache with keyring configured also fails closed.
+    const plainMock = createMockFetch({ encrypted: false });
+    const connMismatch = await connectClient(
+      {
+        apiKey: "semc_test",
+        endpoint: "https://api.semcache.io",
+        defaultCacheId: CACHE_ID,
+        keyring: wrongRing,
+        fetch: plainMock.fetchImpl,
+      },
+      { pin: "2026-07-28" },
+    );
+    try {
+      const gotPlain = await connMismatch.client.callTool({
+        name: "cache_get",
+        arguments: { bundle_id: "b1", question: "Q?" },
+      });
+      expect(gotPlain.isError).toBe(true);
+      expect(JSON.stringify(gotPlain.content)).toMatch(/plaintext/i);
+    } finally {
+      await connMismatch.close();
+    }
+  });
+
+  it("should enforce schema bounds (k<=5, non-blank answer) and reuse Idempotency-Key across retries", async () => {
+    const seenIdempotencyKeys: Record<string, string[]> = {
+      set: [],
+      delete: [],
+      "delete-bundle": [],
+    };
+    const failedOnce = new Set<string>();
+
+    const retryFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      const op = url.pathname.split("/").at(-1) ?? "";
+      const headers = new Headers(init?.headers);
+      expect(headers.get("user-agent")).toMatch(/^semcache-mcp\//);
+      const key = headers.get("idempotency-key");
+      if (op in seenIdempotencyKeys) {
+        expect(key).toBeTruthy();
+        seenIdempotencyKeys[op]!.push(key!);
+        if (!failedOnce.has(op)) {
+          failedOnce.add(op);
+          return jsonResp({ kind: "unavailable", detail: "retry me" }, 503);
+        }
+      }
+      if (op === "set") {
+        return jsonResp({ cache_id: CACHE_ID, stored: true, etag: "ee", revision: 1 });
+      }
+      return jsonResp({ cache_id: CACHE_ID, deleted: true });
+    };
+
+    const conn = await connectClient(
+      {
+        apiKey: "semc_test",
+        endpoint: "https://api.semcache.io",
+        defaultCacheId: CACHE_ID,
+        retry: { maxAttempts: 3, initialBackoffMs: 1, maxBackoffMs: 5 },
+        fetch: retryFetch,
+      },
+      { pin: "2026-07-28" },
+    );
+    try {
+      // Schema rejects k > 5 (server OpenAPI contract is 1..=5).
+      const badK = await conn.client.callTool({
+        name: "cache_get",
+        arguments: { bundle_id: "b1", question: "Q?", k: 6 },
+      });
+      expect(badK.isError).toBe(true);
+
+      // Schema rejects empty and whitespace-only answer on cache_set.
+      const blankAns = await conn.client.callTool({
+        name: "cache_set",
+        arguments: { bundle_id: "b1", question: "Q?", answer: "   \t\n " },
+      });
+      expect(blankAns.isError).toBe(true);
+
+      // Mutating tools send & reuse identical Idempotency-Key across 503 retries.
+      const setRes = await conn.client.callTool({
+        name: "cache_set",
+        arguments: { bundle_id: "b1", question: "Q?", answer: "Real answer" },
+      });
+      expect(setRes.isError).not.toBe(true);
+
+      const delRes = await conn.client.callTool({
+        name: "cache_delete",
+        arguments: { bundle_id: "b1", question: "Q?" },
+      });
+      expect(delRes.isError).not.toBe(true);
+
+      const delBundleRes = await conn.client.callTool({
+        name: "cache_delete_bundle",
+        arguments: { bundle_id: "b1" },
+      });
+      expect(delBundleRes.isError).not.toBe(true);
+
+      for (const op of ["set", "delete", "delete-bundle"] as const) {
+        expect(seenIdempotencyKeys[op]).toHaveLength(2);
+        expect(seenIdempotencyKeys[op]![0]).toBe(seenIdempotencyKeys[op]![1]);
+      }
     } finally {
       await conn.close();
     }

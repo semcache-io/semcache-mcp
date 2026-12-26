@@ -129,7 +129,29 @@ function buildServerInstructions(config: SemcacheMcpConfig): string {
  * Pass `() => createSemcacheMcpServer(config)` directly to `serveStdio(...)` for local stdio
  * usage or `createMcpHandler(...)` for HTTP transports.
  */
+function checkEncryptionContract(encrypted: boolean, hasKeyring: boolean): string | null {
+  if (encrypted && !hasKeyring) {
+    return "This cache is encrypted, but SEMCACHE_ENCRYPTION_KEY is not configured on the MCP server. Configure SEMCACHE_ENCRYPTION_KEY to decrypt answers locally.";
+  }
+  if (!encrypted && hasKeyring) {
+    return "SEMCACHE_ENCRYPTION_KEY is configured on this MCP server, but the cache returned a plaintext response. Remove SEMCACHE_ENCRYPTION_KEY or target an encrypted cache.";
+  }
+  return null;
+}
+
+function getUndecryptableCount(res: object): number {
+  const raw = (res as { undecryptableCount?: unknown }).undecryptableCount;
+  return typeof raw === "number" && raw > 0 ? raw : 0;
+}
+
 export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
+  const baseFetch = config.fetch ?? globalThis.fetch;
+  const mcpFetch: typeof globalThis.fetch = (input, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set("user-agent", `${SERVER_NAME}/${SERVER_VERSION}`);
+    return baseFetch(input, { ...init, headers });
+  };
+
   const client = new SemcacheClient({
     endpoint: config.endpoint,
     region: config.region,
@@ -137,7 +159,7 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
     keyring: config.keyring,
     callTimeoutMs: config.callTimeoutMs,
     retry: config.retry,
-    fetch: config.fetch,
+    fetch: mcpFetch,
   });
 
   const server = new McpServer(
@@ -212,6 +234,25 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
           },
           { signal: ctx.mcpReq.signal },
         );
+        const contractErr = checkEncryptionContract(res.encrypted, Boolean(config.keyring));
+        if (contractErr) {
+          return formatToolError(new Error(contractErr), config.apiKey);
+        }
+        const undecryptable = getUndecryptableCount(res);
+        if (
+          undecryptable > 0 ||
+          (res.encrypted &&
+            Boolean(config.keyring) &&
+            res.candidates.length === 0 &&
+            res.reason === undefined)
+        ) {
+          return formatToolError(
+            new Error(
+              "Cache matched encrypted answer(s), but decryption failed with the configured SEMCACHE_ENCRYPTION_KEY / SEMCACHE_PREVIOUS_ENCRYPTION_KEYS. Verify your encryption key(s).",
+            ),
+            config.apiKey,
+          );
+        }
         const structured = {
           hit: res.candidates.length > 0,
           cache_id: res.cacheId,
@@ -220,8 +261,8 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
           candidates: res.candidates.map(mapCandidate),
         };
         const text = structured.hit
-          ? structured.encrypted && !config.keyring
-            ? `Cache HIT (${structured.candidates[0]!.matched_by}), but this cache is encrypted and SEMCACHE_ENCRYPTION_KEY is not configured on the MCP server. Configure SEMCACHE_ENCRYPTION_KEY to decrypt answers locally.`
+          ? structured.candidates.length > 1
+            ? `Cache HIT (${structured.candidates[0]!.matched_by}): ${structured.candidates[0]!.answer}\n${JSON.stringify(structured, null, 2)}`
             : `Cache HIT (${structured.candidates[0]!.matched_by}): ${structured.candidates[0]!.answer}`
           : `Cache MISS${structured.reason ? ` (${structured.reason})` : ""}.`;
         return {
@@ -262,6 +303,24 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
           },
           { signal: ctx.mcpReq.signal },
         );
+        const contractErr = checkEncryptionContract(res.encrypted, Boolean(config.keyring));
+        if (contractErr) {
+          return formatToolError(new Error(contractErr), config.apiKey);
+        }
+        const undecryptable = getUndecryptableCount(res);
+        const hiddenSideFailure =
+          res.encrypted &&
+          Boolean(config.keyring) &&
+          ((res.from.candidate === undefined && res.from.reason === undefined) ||
+            (res.to.candidate === undefined && res.to.reason === undefined));
+        if (undecryptable > 0 || hiddenSideFailure) {
+          return formatToolError(
+            new Error(
+              "Cache diff returned encrypted answer(s) that could not be decrypted with the configured SEMCACHE_ENCRYPTION_KEY / SEMCACHE_PREVIOUS_ENCRYPTION_KEYS. Verify your encryption key(s).",
+            ),
+            config.apiKey,
+          );
+        }
         const structured = {
           cache_id: res.cacheId,
           encrypted: res.encrypted,
@@ -318,6 +377,28 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
           },
           { signal: ctx.mcpReq.signal },
         );
+        const hasAnswers =
+          Boolean(args.include_answers) || res.items.some((item) => item.answer !== undefined);
+        if (hasAnswers) {
+          const contractErr = checkEncryptionContract(res.encrypted, Boolean(config.keyring));
+          if (contractErr) {
+            return formatToolError(new Error(contractErr), config.apiKey);
+          }
+          const undecryptable = getUndecryptableCount(res);
+          const missingDecryptedAnswer =
+            res.encrypted &&
+            Boolean(config.keyring) &&
+            Boolean(args.include_answers) &&
+            res.items.some((item) => item.answer === undefined);
+          if (undecryptable > 0 || missingDecryptedAnswer) {
+            return formatToolError(
+              new Error(
+                "One or more encrypted cache entries could not be decrypted with the configured SEMCACHE_ENCRYPTION_KEY / SEMCACHE_PREVIOUS_ENCRYPTION_KEYS. Verify your encryption key(s).",
+              ),
+              config.apiKey,
+            );
+          }
+        }
         const structured = {
           cache_id: res.cacheId,
           encrypted: res.encrypted,
@@ -336,15 +417,12 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
           })),
           ...(res.nextCursor !== undefined ? { next_cursor: res.nextCursor } : {}),
         };
-        const encNote =
-          structured.encrypted && args.include_answers && !config.keyring
-            ? " Note: this cache is encrypted and SEMCACHE_ENCRYPTION_KEY is not configured, so answer fields contain ciphertext."
-            : "";
+        const summary = `Returned ${structured.items.length} entry record(s)${structured.next_cursor ? ` (next_cursor: ${structured.next_cursor})` : ""}.`;
         return {
           content: [
             {
               type: "text",
-              text: `Returned ${structured.items.length} entry record(s)${structured.next_cursor ? " (more pages available)" : ""}.${encNote}`,
+              text: `${summary}\n${JSON.stringify(structured, null, 2)}`,
             },
           ],
           structuredContent: structured,
@@ -393,11 +471,12 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
           })),
           ...(res.nextCursor !== undefined ? { next_cursor: res.nextCursor } : {}),
         };
+        const summary = `Returned ${structured.items.length} bundle(s)${structured.next_cursor ? ` (next_cursor: ${structured.next_cursor})` : ""}.`;
         return {
           content: [
             {
               type: "text",
-              text: `Returned ${structured.items.length} bundle(s)${structured.next_cursor ? " (more pages available)" : ""}.`,
+              text: `${summary}\n${JSON.stringify(structured, null, 2)}`,
             },
           ],
           structuredContent: structured,
@@ -444,11 +523,12 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
           })),
           ...(res.nextCursor !== undefined ? { next_cursor: res.nextCursor } : {}),
         };
+        const summary = `Bundle '${args.bundle_id}' has ${structured.items.length} version(s) on this page${structured.next_cursor ? ` (next_cursor: ${structured.next_cursor})` : ""}.`;
         return {
           content: [
             {
               type: "text",
-              text: `Bundle '${args.bundle_id}' has ${structured.items.length} version(s) on this page.`,
+              text: `${summary}\n${JSON.stringify(structured, null, 2)}`,
             },
           ],
           structuredContent: structured,
@@ -486,11 +566,12 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
             accepts_new_caches: r.acceptsNewCaches,
           })),
         };
+        const summary = `Available regions: ${structured.regions.map((r) => `${r.id} (${r.label})`).join(", ")}`;
         return {
           content: [
             {
               type: "text",
-              text: `Available regions: ${structured.regions.map((r) => `${r.id} (${r.label})`).join(", ")}`,
+              text: `${summary}\n${JSON.stringify(structured, null, 2)}`,
             },
           ],
           structuredContent: structured,
@@ -541,12 +622,12 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
       {
         title: "Store cached answer",
         description:
-          "Store a question and verified answer in Semcache under a bundle and optional version, with optional TTL or conditional-write guards.",
+          "Store a question and verified answer in Semcache under a bundle and optional version, overwriting any existing entry for that exact question unless conditional-write guards (only_if_new, if_match, if_revision) are provided.",
         inputSchema: cacheSetInputSchema,
         outputSchema: cacheSetOutputSchema,
         annotations: {
           readOnlyHint: false,
-          destructiveHint: false,
+          destructiveHint: true,
           idempotentHint: false,
           openWorldHint: true,
         },

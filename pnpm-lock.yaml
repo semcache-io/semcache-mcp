@@ -12,8 +12,8 @@ importers:
         specifier: ^2.6.0
         version: 2.6.0
       '@semcache/sdk':
-        specifier: ^0.2.0
-        version: 0.2.0
+        specifier: ^0.4.0
+        version: 0.4.0
       zod:
         specifier: ^4.3.0
         version: 4.6.7
@@ -160,8 +160,8 @@ packages:
   '@rolldown/pluginutils@1.1.2':
     resolution: {integrity: sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA==}
 
-  '@semcache/sdk@0.2.0':
-    resolution: {integrity: sha512-LIMuo/THHQ2tWXl7P1jZGstVvfgxJ40IPJpkrshyLUXUGBYMbcRUwVOvhbjePk30YUK7bIwHl4g0SFzuI4U1WQ==}
+  '@semcache/sdk@0.4.0':
+    resolution: {integrity: sha512-22pbeDi0kdp9ivH/MtLxJw8qumkwWpfOBiJU1rgcld3ijxgBzvxg28Q80oimcLCgpTq9CiuJC51qFmT9vYtWtQ==}
     engines: {node: '>=22'}
 
   '@types/chai@5.2.3':
@@ -702,7 +702,7 @@ snapshots:
 
   '@rolldown/pluginutils@1.1.2': {}
 
-  '@semcache/sdk@0.2.0': {}
+  '@semcache/sdk@0.4.0': {}
 
   '@types/chai@5.2.3':
     dependencies:

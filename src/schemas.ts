@@ -30,9 +30,9 @@ export const cacheGetInputSchema = z.object({
     .number()
     .int()
     .min(1)
-    .max(20)
+    .max(5)
     .optional()
-    .describe("Maximum number of matched candidates to return (default 1)."),
+    .describe("Maximum number of matched candidates to return (1–5, default 1)."),
   consistent: z
     .boolean()
     .optional()
@@ -60,6 +60,9 @@ export const cacheSetInputSchema = z.object({
   question: z.string().min(1).describe("Canonical question text to store."),
   answer: z
     .string()
+    .refine((v) => v.trim().length > 0, {
+      message: "answer must not be empty or whitespace-only",
+    })
     .describe("Answer text to cache (encrypted locally with AES-256-GCM when a keyring is configured)."),
   expire_in_seconds: z
     .number()
