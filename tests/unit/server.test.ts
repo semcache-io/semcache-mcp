@@ -276,6 +276,13 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
       expect(pinned.client.getProtocolEra()).toBe("modern");
       const tools = await pinned.client.listTools();
       expect(tools.tools.map((t) => t.name).sort()).toEqual([
+        "answer_store_bundle_aliases",
+        "answer_store_edit_entry",
+        "answer_store_faq_export",
+        "answer_store_faq_query",
+        "answer_store_find_duplicates",
+        "answer_store_set_bundle_metadata",
+        "answer_store_verify_entry",
         "cache_bundle_versions",
         "cache_delete",
         "cache_delete_bundle",
@@ -285,6 +292,16 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
         "cache_list_entries",
         "cache_set",
         "compute_bundle_version",
+        "golden_lock_approve",
+        "golden_lock_copy_version",
+        "golden_lock_freeze",
+        "golden_lock_history",
+        "golden_lock_list",
+        "golden_lock_lock",
+        "golden_lock_review",
+        "golden_lock_status",
+        "golden_lock_unfreeze",
+        "golden_lock_unlock",
         "list_regions",
       ]);
       // Every tool advertises an outputSchema, and cache_set declares destructiveHint: true
@@ -308,7 +325,7 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
     try {
       expect(legacy.client.getProtocolEra()).toBe("legacy");
       const tools = await legacy.client.listTools();
-      expect(tools.tools).toHaveLength(10);
+      expect(tools.tools).toHaveLength(27);
     } finally {
       await legacy.close();
     }
@@ -330,12 +347,20 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
       const tools = await conn.client.listTools();
       const names = tools.tools.map((t) => t.name).sort();
       expect(names).toEqual([
+        "answer_store_bundle_aliases",
+        "answer_store_faq_export",
+        "answer_store_faq_query",
+        "answer_store_find_duplicates",
         "cache_bundle_versions",
         "cache_diff",
         "cache_get",
         "cache_list_bundles",
         "cache_list_entries",
         "compute_bundle_version",
+        "golden_lock_history",
+        "golden_lock_list",
+        "golden_lock_review",
+        "golden_lock_status",
         "list_regions",
       ]);
       for (const t of tools.tools) {

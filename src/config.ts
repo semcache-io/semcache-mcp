@@ -241,7 +241,7 @@ export function formatHelpText(): string {
     "  semcache-mcp [options]",
     "",
     "Options:",
-    "  --read-only               Register read-only tools only (omits set/delete tools)",
+    "  --read-only               Register read-only tools only (omits write, delete, and governance tools)",
     "  --cache-id <uuid>         Default cache UUID when tool calls omit cache_id",
     "  --region <slug>           Single-region API slug (e.g. eu-central-1)",
     "  --endpoint <url>          Custom API base URL (default: https://api.semcache.io)",
@@ -257,7 +257,7 @@ export function formatHelpText(): string {
     "  SEMCACHE_ENCRYPTION_KEY             Optional base64 32-byte key for local AES-256-GCM encryption",
     "  SEMCACHE_PREVIOUS_ENCRYPTION_KEYS   Optional comma-separated base64 rotated previous keys",
     "  SEMCACHE_DEFAULT_EXPIRE_IN_SECONDS  Optional default TTL in seconds for cache_set",
-    "  SEMCACHE_READ_ONLY                  Set to 'true' or '1' to omit write/delete tools",
+    "  SEMCACHE_READ_ONLY                  Set to 'true' or '1' to omit write, delete, and governance tools",
     "  SEMCACHE_CALL_TIMEOUT_MS            Optional API request timeout in milliseconds",
   ].join("\n");
 }
