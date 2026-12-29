@@ -13,6 +13,13 @@ import {
 } from "./config.js";
 
 const DEFAULT_CALL_TIMEOUT_MS = 10_000;
+// Unicode General Category Cc excluding \n (0x0A), \r (0x0D), \t (0x09).
+// eslint-disable-next-line no-control-regex
+const DISALLOWED_CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+
+function sanitizeQuestion(raw: string): string {
+  return raw.replace(DISALLOWED_CONTROL_CHARS_RE, "");
+}
 
 const STATUS_TO_KIND: Record<number, ErrorKind> = {
   400: "invalid_input",
@@ -825,6 +832,7 @@ export class AnswerStoreClient {
     body: Record<string, unknown>;
     accept: string;
     retryable: boolean;
+    idempotencyKey?: string;
     opts?: AnswerStoreCallOptions;
     parseOk: (resp: Response, signal: AbortSignal) => Promise<T>;
   }): Promise<T> {
@@ -868,14 +876,18 @@ export class AnswerStoreClient {
 
       let err: AnswerStoreError;
       try {
+        const headers: Record<string, string> = {
+          accept: params.accept,
+          "content-type": "application/json",
+          authorization: `Bearer ${this.apiKey}`,
+          "user-agent": `${SERVER_NAME}/${SERVER_VERSION}`,
+        };
+        if (params.idempotencyKey !== undefined) {
+          headers["Idempotency-Key"] = params.idempotencyKey;
+        }
         const resp = await this.fetchImpl(url, {
           method: "POST",
-          headers: {
-            accept: params.accept,
-            "content-type": "application/json",
-            authorization: `Bearer ${this.apiKey}`,
-            "user-agent": `${SERVER_NAME}/${SERVER_VERSION}`,
-          },
+          headers,
           body: payload,
           redirect: "manual",
           signal: combinedSignal,
@@ -945,6 +957,7 @@ export class AnswerStoreClient {
     body: Record<string, unknown>,
     retryable: boolean,
     opts?: AnswerStoreCallOptions,
+    idempotencyKey?: string,
   ): Promise<T> {
     return this.executePost<T>({
       cacheId,
@@ -952,6 +965,7 @@ export class AnswerStoreClient {
       body,
       accept: "application/json",
       retryable,
+      idempotencyKey,
       opts,
       parseOk: async (resp, signal) => {
         const reqId = resp.headers.get("x-request-id") ?? undefined;
@@ -1247,6 +1261,49 @@ export class AnswerStoreClient {
   }
 
   // --- Write / Governance operations (never auto-retried) ---
+
+  async deleteEntry(
+    cacheId: string,
+    req: {
+      bundle_id: string;
+      bundle_version?: string;
+      question: string;
+      if_revision?: number;
+    },
+    opts?: AnswerStoreCallOptions,
+  ): Promise<{ cache_id: string; deleted: boolean }> {
+    if (req.if_revision !== undefined) {
+      if (
+        typeof req.if_revision !== "number" ||
+        !Number.isSafeInteger(req.if_revision) ||
+        req.if_revision < 1
+      ) {
+        throw new AnswerStoreError({
+          kind: "invalid_input",
+          status: 400,
+          detail: "if_revision must be a finite integer >= 1",
+          fields: [{ field: "if_revision", message: "must be an integer >= 1" }],
+        });
+      }
+    }
+    const raw = await this.postJson<{ cache_id: string; deleted: boolean }>(
+      cacheId,
+      "delete",
+      {
+        bundle_id: req.bundle_id,
+        bundle_version: req.bundle_version,
+        question: sanitizeQuestion(req.question),
+        if_revision: req.if_revision,
+      },
+      req.if_revision === undefined,
+      opts,
+      globalThis.crypto.randomUUID(),
+    );
+    return {
+      cache_id: raw.cache_id ?? cacheId,
+      deleted: Boolean(raw.deleted),
+    };
+  }
 
   async verifyEntry(
     cacheId: string,

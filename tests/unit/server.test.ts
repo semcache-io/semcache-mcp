@@ -847,4 +847,116 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
       await conn.close();
     }
   });
+
+  it("should support optional if_revision on cache_delete, reject invalid values, and preserve unguarded calls", async () => {
+    const captured: Array<{ body: Record<string, unknown>; idempotencyKey: string | null }> = [];
+    let return503 = false;
+
+    const deleteFetch: typeof globalThis.fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      const headers = new Headers(init?.headers);
+      captured.push({ body, idempotencyKey: headers.get("idempotency-key") });
+      if (return503) {
+        return jsonResp({ kind: "unavailable", detail: "temporary" }, 503);
+      }
+      const deleted = body.if_revision !== 99;
+      return jsonResp({ cache_id: CACHE_ID, deleted });
+    };
+
+    const conn = await connectClient(
+      {
+        apiKey: "semc_test",
+        endpoint: "https://api.semcache.io",
+        defaultCacheId: CACHE_ID,
+        retry: { maxAttempts: 3, initialBackoffMs: 1, maxBackoffMs: 5 },
+        fetch: deleteFetch,
+      },
+      { pin: "2026-07-28" },
+    );
+    try {
+      // Invalid if_revision values are rejected by schema validation before any HTTP call.
+      for (const bad of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, null, "2"]) {
+        const res = await conn.client.callTool({
+          name: "cache_delete",
+          arguments: {
+            bundle_id: "b1",
+            question: "Q?",
+            if_revision: bad,
+          },
+        });
+        expect(res.isError).toBe(true);
+      }
+      expect(captured).toHaveLength(0);
+
+      // Omitting if_revision keeps unguarded payload without if_revision and preserves literal IDs.
+      const unguarded = await conn.client.callTool({
+        name: "cache_delete",
+        arguments: {
+          bundle_id: "  café / policy  ",
+          bundle_version: " v1 / α ",
+          question: "  What is the SLA?  ",
+        },
+      });
+      expect(unguarded.isError).not.toBe(true);
+      expect(unguarded.structuredContent).toEqual({ cache_id: CACHE_ID, deleted: true });
+      expect(captured).toHaveLength(1);
+      expect("if_revision" in captured[0]!.body).toBe(false);
+      expect(captured[0]!.body).toEqual({
+        bundle_id: "  café / policy  ",
+        bundle_version: " v1 / α ",
+        question: "  What is the SLA?  ",
+      });
+
+      // Guarded delete sends exact if_revision and reports stale mismatch without unguarded retry.
+      const stale = await conn.client.callTool({
+        name: "cache_delete",
+        arguments: {
+          bundle_id: "  café / policy  ",
+          bundle_version: " v1 / α ",
+          question: "  What is the SLA?  ",
+          if_revision: 99,
+        },
+      });
+      expect(stale.isError).not.toBe(true);
+      expect(stale.structuredContent).toEqual({ cache_id: CACHE_ID, deleted: false });
+      const staleText = (stale.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
+      expect(staleText).toContain("if_revision");
+      expect(captured).toHaveLength(2);
+      expect(captured[1]!.body).toEqual({
+        bundle_id: "  café / policy  ",
+        bundle_version: " v1 / α ",
+        question: "  What is the SLA?  ",
+        if_revision: 99,
+      });
+      expect(captured[1]!.idempotencyKey).toBeTruthy();
+
+      // Exact MAX_SAFE_INTEGER is preserved cleanly.
+      const maxSafe = await conn.client.callTool({
+        name: "cache_delete",
+        arguments: {
+          bundle_id: "b1",
+          question: "Q?",
+          if_revision: Number.MAX_SAFE_INTEGER,
+        },
+      });
+      expect(maxSafe.isError).not.toBe(true);
+      expect(captured[2]!.body.if_revision).toBe(Number.MAX_SAFE_INTEGER);
+
+      // Guarded delete never retries automatically on 503.
+      return503 = true;
+      const err503 = await conn.client.callTool({
+        name: "cache_delete",
+        arguments: {
+          bundle_id: "b1",
+          question: "Q?",
+          if_revision: 3,
+        },
+      });
+      expect(err503.isError).toBe(true);
+      expect(captured).toHaveLength(4);
+      expect(captured[3]!.body.if_revision).toBe(3);
+    } finally {
+      await conn.close();
+    }
+  });
 });

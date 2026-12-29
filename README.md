@@ -119,7 +119,7 @@ Every tool defines both a typed JSON `inputSchema` and `outputSchema` and return
 | `list_regions` | Read-only | Discover available Semcache deployment regions and endpoints |
 | `compute_bundle_version` | Read-only (local) | Compute a deterministic `sha256:` `bundle_version` fingerprint matching all Semcache SDKs |
 | `cache_set` | Write | Store a question and answer with optional TTL (`expire_in_seconds` / `expire_at`) or conditional guards (`only_if_new`, `if_match`, `if_revision`) |
-| `cache_delete` | Destructive | Delete a single cached question entry |
+| `cache_delete` | Destructive | Delete a single cached question entry with an optional optimistic-concurrency revision guard (`if_revision`) |
 | `cache_delete_bundle` | Destructive | Delete an entire bundle and all of its versions |
 
 ### Enterprise Answer Store & Golden Lock Tools

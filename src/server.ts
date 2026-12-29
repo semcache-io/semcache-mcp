@@ -1089,7 +1089,7 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
       {
         title: "Delete a cached entry",
         description:
-          "Delete a single cached question entry by exact saved question text, bundle_id, and optional bundle_version.",
+          "Delete a single cached question entry by exact saved question text, bundle_id, and optional bundle_version. Pass if_revision (>= 1) to delete only if the stored revision still matches.",
         inputSchema: cacheDeleteInputSchema,
         outputSchema: cacheDeleteOutputSchema,
         annotations: {
@@ -1102,29 +1102,46 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
       async (args, ctx) => {
         try {
           const cacheId = resolveCacheId(args.cache_id, config.defaultCacheId);
-          const res = await client.delete(
-            cacheId,
-            {
-              bundleId: args.bundle_id,
-              bundleVersion: args.bundle_version,
-              question: args.question,
-            },
-            { signal: ctx.mcpReq.signal },
-          );
-          const structured = {
-            cache_id: res.cacheId,
-            deleted: res.deleted,
-          };
+          const structured =
+            args.if_revision !== undefined
+              ? await answerStore.deleteEntry(
+                  cacheId,
+                  {
+                    bundle_id: args.bundle_id,
+                    bundle_version: args.bundle_version,
+                    question: args.question,
+                    if_revision: args.if_revision,
+                  },
+                  { signal: ctx.mcpReq.signal },
+                )
+              : (() =>
+                  client
+                    .delete(
+                      cacheId,
+                      {
+                        bundleId: args.bundle_id,
+                        bundleVersion: args.bundle_version,
+                        question: args.question,
+                      },
+                      { signal: ctx.mcpReq.signal },
+                    )
+                    .then((res) => ({
+                      cache_id: res.cacheId,
+                      deleted: res.deleted,
+                    })))();
+          const resolved = await structured;
           return {
             content: [
               {
                 type: "text",
-                text: structured.deleted
+                text: resolved.deleted
                   ? "Entry deleted."
-                  : "No matching entry was found to delete.",
+                  : args.if_revision !== undefined
+                    ? "Entry was not deleted (not found or revision did not match if_revision)."
+                    : "No matching entry was found to delete.",
               },
             ],
-            structuredContent: structured,
+            structuredContent: resolved,
           };
         } catch (err) {
           return formatToolError(err, config.apiKey);

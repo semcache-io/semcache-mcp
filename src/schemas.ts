@@ -194,6 +194,15 @@ export const cacheDeleteInputSchema = z.object({
     .optional()
     .describe('Optional bundle version (defaults to "default" when omitted).'),
   question: z.string().min(1).describe("Exact saved question text to delete."),
+  if_revision: z
+    .number()
+    .int()
+    .min(1)
+    .max(Number.MAX_SAFE_INTEGER)
+    .optional()
+    .describe(
+      "Optional expected entry revision guard (>= 1). Delete only if the live entry revision equals this integer; returns deleted: false on a stale revision.",
+    ),
 });
 
 export const cacheDeleteOutputSchema = z.object({
