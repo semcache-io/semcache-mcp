@@ -212,10 +212,15 @@ export interface VersionsPage {
   next_cursor?: string;
 }
 
+export type LivingFaqVerificationFilter = "all" | "verified" | "unverified";
+export type LivingFaqSearchMode = "auto" | "text" | "semantic";
+
 export interface LivingFaqQueryRequest {
   bundle_id?: string;
   query?: string;
   verified_or_locked_only?: boolean;
+  verification?: LivingFaqVerificationFilter;
+  search_mode?: LivingFaqSearchMode;
   owner_team?: string;
   tag?: string;
   limit?: number;
@@ -223,6 +228,8 @@ export interface LivingFaqQueryRequest {
 }
 
 export interface LivingFaqEntry {
+  entry_id?: string;
+  revision?: number;
   question: string;
   answer: string;
   trust_status: TrustStatus;
@@ -1008,6 +1015,8 @@ export class AnswerStoreClient {
         bundle_id: req.bundle_id,
         query: req.query,
         verified_or_locked_only: req.verified_or_locked_only,
+        verification: req.verification,
+        search_mode: req.search_mode,
         owner_team: req.owner_team,
         tag: req.tag,
         limit: req.limit,
