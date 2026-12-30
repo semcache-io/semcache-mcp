@@ -462,6 +462,7 @@ export interface VerifyEntryRequest {
 
 export interface VerifyEntryResponse {
   cache_id: string;
+  encrypted?: boolean;
   entry: AnswerStoreEntryRecord;
 }
 

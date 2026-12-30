@@ -699,6 +699,7 @@ export const answerStoreVerifyEntryInputSchema = z.object({
 
 export const answerStoreVerifyEntryOutputSchema = z.object({
   cache_id: z.string(),
+  encrypted: z.boolean().optional(),
   entry: entryRecordSchema,
 });
 

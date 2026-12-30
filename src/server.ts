@@ -1222,8 +1222,39 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
             },
             { signal: ctx.mcpReq.signal },
           );
-          const summary = `Verified entry in '${res.entry.bundle_id}' (version '${res.entry.bundle_version}', trust_status: ${res.entry.trust_status ?? "human_verified"}, revision ${res.entry.revision}).`;
-          return formatJsonToolResult(summary, { ...res });
+          const encrypted = Boolean(res.encrypted);
+          let entry = res.entry;
+          if (entry.answer !== undefined) {
+            const contractErr = checkEncryptionContract(encrypted, Boolean(config.keyring));
+            if (contractErr) {
+              return formatToolError(new Error(contractErr), config.apiKey);
+            }
+            if (encrypted && config.keyring) {
+              try {
+                const plaintext = await decryptAnswer(
+                  config.keyring,
+                  {
+                    cacheId,
+                    bundleId: entry.bundle_id,
+                    bundleVersion: entry.bundle_version,
+                    question: entry.question,
+                  },
+                  decodeBase64(entry.answer),
+                );
+                entry = { ...entry, answer: plaintext };
+              } catch {
+                return formatToolError(
+                  new Error(
+                    "Verified entry answer could not be decrypted with the configured SEMCACHE_ENCRYPTION_KEY / SEMCACHE_PREVIOUS_ENCRYPTION_KEYS. Verify your encryption key(s).",
+                  ),
+                  config.apiKey,
+                );
+              }
+            }
+          }
+          const structured = { ...res, entry };
+          const summary = `Verified entry in '${entry.bundle_id}' (version '${entry.bundle_version}', trust_status: ${entry.trust_status ?? "human_verified"}, revision ${entry.revision}).`;
+          return formatJsonToolResult(summary, structured);
         } catch (err) {
           return formatToolError(err, config.apiKey);
         }
