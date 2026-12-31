@@ -89,7 +89,9 @@ export const cacheGetInputSchema = z.object({
     .string()
     .min(1)
     .optional()
-    .describe('Optional bundle version identifier (defaults to "default" when omitted).'),
+    .describe(
+      'Optional bundle version identifier. When omitted, standard caches default to "default", while Answer Store caches automatically serve the Golden-Locked version or the newest non-empty version.',
+    ),
   question: z.string().min(1).describe("Question to look up (exact or rephrased)."),
   k: z
     .number()
@@ -124,7 +126,9 @@ export const cacheSetInputSchema = z.object({
     .string()
     .min(1)
     .optional()
-    .describe('Optional bundle version identifier (defaults to "default" when omitted).'),
+    .describe(
+      'Optional bundle version identifier. When omitted, standard caches default to "default", while Answer Store caches auto-select "v1" or stage into an open draft when Golden-Locked.',
+    ),
   question: z.string().min(1).describe("Canonical question text to store."),
   answer: z
     .string()
@@ -165,6 +169,7 @@ export const cacheSetOutputSchema = z.object({
   stored: z.boolean(),
   etag: z.string().optional(),
   revision: z.number().int().optional(),
+  bundle_version: z.string().optional(),
 });
 
 // --- cache_diff ---

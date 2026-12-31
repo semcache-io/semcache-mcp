@@ -147,11 +147,13 @@ export function loadConfigFromEnv(
     );
   }
 
-  const endpoint = cli.endpoint ?? (env.SEMCACHE_ENDPOINT?.trim() || undefined);
-  const region = cli.region ?? (env.SEMCACHE_REGION?.trim() || undefined);
+  const endpoint = (cli.endpoint?.trim() || undefined) ?? (env.SEMCACHE_ENDPOINT?.trim() || undefined);
+  const region = (cli.region?.trim() || undefined) ?? (env.SEMCACHE_REGION?.trim() || undefined);
   if (endpoint && region) {
     throw new Error("Specify either SEMCACHE_ENDPOINT/--endpoint or SEMCACHE_REGION/--region, not both.");
   }
+  // Eagerly validate endpoint URL syntax / region slug at startup instead of failing lazily on first MCP call (BB-298).
+  resolveEffectiveEndpoint({ endpoint, region });
 
   const rawCacheId = cli.cacheId ?? (env.SEMCACHE_CACHE_ID?.trim() || undefined);
   const defaultCacheId = rawCacheId ? validateUuid("SEMCACHE_CACHE_ID", rawCacheId) : undefined;
@@ -196,11 +198,30 @@ export function loadConfigFromEnv(
 }
 
 export function resolveEffectiveEndpoint(config: Pick<SemcacheMcpConfig, "endpoint" | "region">): string {
-  if (config.endpoint && config.region) {
+  const endpoint = config.endpoint?.trim() || undefined;
+  const region = config.region?.trim() || undefined;
+  if (endpoint && region) {
     throw new Error("Specify either 'endpoint' or 'region', not both.");
   }
-  if (config.endpoint) return config.endpoint.trim().replace(/\/+$/, "");
-  if (config.region) return regionalEndpoint(config.region);
+  if (endpoint) {
+    let parsed: URL;
+    try {
+      parsed = new URL(endpoint);
+    } catch {
+      throw new Error(`Invalid endpoint URL '${endpoint}'.`);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error(`Endpoint URL must use http or https (got '${parsed.protocol}').`);
+    }
+    if (!parsed.hostname) {
+      throw new Error(`Endpoint URL '${endpoint}' must include a host.`);
+    }
+    if (parsed.search || parsed.hash) {
+      throw new Error("Endpoint URL must not include a query string or fragment.");
+    }
+    return endpoint.replace(/\/+$/, "");
+  }
+  if (region) return regionalEndpoint(region);
   return DEFAULT_ENDPOINT;
 }
 

@@ -1,10 +1,13 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import {
+  DEFAULT_BUNDLE_VERSION,
   SemcacheClient,
   SemcacheError,
   bundleVersion,
   decodeBase64,
   decryptAnswer,
+  encodeBase64,
+  encryptAnswer,
   type Candidate,
   type DiffSide,
   type Keyring,
@@ -13,6 +16,7 @@ import {
   AnswerStoreClient,
   AnswerStoreError,
   redactSecret,
+  sanitizeQuestion,
   type GoldenReviewSide,
 } from "./answer-store.js";
 import {
@@ -554,14 +558,14 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
     async (args, ctx) => {
       try {
         const cacheId = resolveCacheId(args.cache_id, config.defaultCacheId);
-        const res = await client.listEntries(
+        const res = await answerStore.listEntries(
           cacheId,
           {
-            bundleId: args.bundle_id,
-            bundleVersion: args.all_versions ? undefined : args.bundle_version,
+            bundle_id: args.bundle_id,
+            bundle_version: args.all_versions ? undefined : args.bundle_version,
             match: args.match,
-            includeAnswers: args.include_answers,
-            allVersions: args.all_versions,
+            include_answers: args.include_answers,
+            all_versions: args.all_versions,
             limit: args.limit,
             cursor: args.cursor,
             consistent: args.consistent,
@@ -575,38 +579,67 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
           if (contractErr) {
             return formatToolError(new Error(contractErr), config.apiKey);
           }
-          const undecryptable = getUndecryptableCount(res);
-          const missingDecryptedAnswer =
-            res.encrypted &&
-            Boolean(config.keyring) &&
-            Boolean(args.include_answers) &&
-            res.items.some((item) => item.answer === undefined);
-          if (undecryptable > 0 || missingDecryptedAnswer) {
-            return formatToolError(
-              new Error(
-                "One or more encrypted cache entries could not be decrypted with the configured SEMCACHE_ENCRYPTION_KEY / SEMCACHE_PREVIOUS_ENCRYPTION_KEYS. Verify your encryption key(s).",
-              ),
-              config.apiKey,
-            );
-          }
+        }
+        let undecryptable = 0;
+        const decryptedItems = await Promise.all(
+          res.items.map(async (item) => {
+            let answer = item.answer;
+            if (res.encrypted && config.keyring && answer !== undefined) {
+              try {
+                answer = await decryptAnswer(
+                  config.keyring,
+                  {
+                    cacheId,
+                    bundleId: item.bundle_id,
+                    bundleVersion: item.bundle_version,
+                    question: item.question,
+                  },
+                  decodeBase64(answer),
+                );
+              } catch {
+                undecryptable += 1;
+                answer = undefined;
+              }
+            }
+            return {
+              id: item.id,
+              bundle_id: item.bundle_id,
+              bundle_version: item.bundle_version,
+              question: item.question,
+              ...(answer !== undefined ? { answer } : {}),
+              answer_bytes: item.answer_bytes,
+              etag: item.etag,
+              revision: item.revision,
+              ...(item.trust_status !== undefined ? { trust_status: item.trust_status } : {}),
+              ...(item.verified_by !== undefined ? { verified_by: item.verified_by } : {}),
+              ...(item.verified_at !== undefined ? { verified_at: item.verified_at } : {}),
+              ...(item.verification_reason !== undefined
+                ? { verification_reason: item.verification_reason }
+                : {}),
+              ...(item.provenance !== undefined ? { provenance: item.provenance } : {}),
+              ...(item.hits_30d !== undefined ? { hits_30d: item.hits_30d } : {}),
+              ...(item.pending_v2_update !== undefined
+                ? { pending_v2_update: item.pending_v2_update }
+                : {}),
+              created_at: item.created_at,
+              updated_at: item.updated_at,
+              ...(item.expires_at !== undefined ? { expires_at: item.expires_at } : {}),
+            };
+          }),
+        );
+        if (hasAnswers && undecryptable > 0) {
+          return formatToolError(
+            new Error(
+              "One or more encrypted cache entries could not be decrypted with the configured SEMCACHE_ENCRYPTION_KEY / SEMCACHE_PREVIOUS_ENCRYPTION_KEYS. Verify your encryption key(s).",
+            ),
+            config.apiKey,
+          );
         }
         const structured = {
-          cache_id: res.cacheId,
+          cache_id: res.cache_id,
           encrypted: res.encrypted,
-          items: res.items.map((item) => ({
-            id: item.id,
-            bundle_id: item.bundleId,
-            bundle_version: item.bundleVersion,
-            question: item.question,
-            ...(item.answer !== undefined ? { answer: item.answer } : {}),
-            answer_bytes: item.answerBytes,
-            etag: item.etag,
-            revision: item.revision,
-            created_at: item.createdAt,
-            updated_at: item.updatedAt,
-            ...(item.expiresAt !== undefined ? { expires_at: item.expiresAt } : {}),
-          })),
-          ...(res.nextCursor !== undefined ? { next_cursor: res.nextCursor } : {}),
+          items: decryptedItems,
+          ...(res.next_cursor !== undefined ? { next_cursor: res.next_cursor } : {}),
         };
         const summary = `Returned ${structured.items.length} entry record(s)${structured.next_cursor ? ` (next_cursor: ${structured.next_cursor})` : ""}.`;
         return formatJsonToolResult(summary, structured);
@@ -1119,29 +1152,53 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
             args.expire_in_seconds === undefined && args.expire_at === undefined
               ? config.defaultExpireInSeconds
               : args.expire_in_seconds;
-          const res = await client.set(
+          // Sanitize question before sealing AAD so it matches server-side sanitization (BB-294),
+          // and route directly through answerStore.cacheSet so bundle_version is returned (BB-292).
+          const cleanQuestion = sanitizeQuestion(args.question);
+          let wireAnswer = args.answer;
+          let answerEncrypted: boolean | undefined;
+          if (config.keyring) {
+            const sealed = await encryptAnswer(
+              config.keyring,
+              {
+                cacheId,
+                bundleId: args.bundle_id,
+                bundleVersion: args.bundle_version ?? DEFAULT_BUNDLE_VERSION,
+                question: cleanQuestion,
+              },
+              args.answer,
+            );
+            wireAnswer = encodeBase64(sealed);
+            answerEncrypted = true;
+          }
+          const res = await answerStore.cacheSet(
             cacheId,
             {
-              bundleId: args.bundle_id,
-              bundleVersion: args.bundle_version,
-              question: args.question,
-              answer: args.answer,
-              onlyIfNew: args.only_if_new,
-              ifMatch: args.if_match,
-              ifRevision: args.if_revision,
-              expireInSeconds,
-              expireAt: args.expire_at,
+              bundle_id: args.bundle_id,
+              bundle_version: args.bundle_version,
+              question: cleanQuestion,
+              answer: wireAnswer,
+              answer_encrypted: answerEncrypted,
+              only_if_new: args.only_if_new,
+              if_match: args.if_match,
+              if_revision: args.if_revision,
+              expire_in_seconds: expireInSeconds,
+              expire_at: args.expire_at,
             },
             { signal: ctx.mcpReq.signal },
           );
           const structured = {
-            cache_id: res.cacheId,
+            cache_id: res.cache_id,
             stored: res.stored,
             ...(res.etag !== undefined ? { etag: res.etag } : {}),
             ...(res.revision !== undefined ? { revision: res.revision } : {}),
+            ...(res.bundle_version !== undefined ? { bundle_version: res.bundle_version } : {}),
           };
+          const versionNote = structured.bundle_version
+            ? ` in version '${structured.bundle_version}'`
+            : "";
           const text = structured.stored
-            ? `Stored entry (revision ${structured.revision ?? 1}).`
+            ? `Stored entry${versionNote} (revision ${structured.revision ?? 1}).`
             : "Entry was not stored (conditional write precondition did not match).";
           return {
             content: [{ type: "text", text }],
@@ -1296,7 +1353,12 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
           if (entry.answer !== undefined) {
             const contractErr = checkEncryptionContract(encrypted, Boolean(config.keyring));
             if (contractErr) {
-              return formatToolError(new Error(contractErr), config.apiKey);
+              return formatToolError(
+                new Error(
+                  `Entry in '${entry.bundle_id}' (version '${entry.bundle_version}', revision ${entry.revision}) was verified on the server, but its answer could not be displayed: ${contractErr}`,
+                ),
+                config.apiKey,
+              );
             }
             if (encrypted && config.keyring) {
               try {
@@ -1314,7 +1376,7 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
               } catch {
                 return formatToolError(
                   new Error(
-                    "Verified entry answer could not be decrypted with the configured SEMCACHE_ENCRYPTION_KEY / SEMCACHE_PREVIOUS_ENCRYPTION_KEYS. Verify your encryption key(s).",
+                    `Entry in '${entry.bundle_id}' (version '${entry.bundle_version}', revision ${entry.revision}) was verified on the server, but its answer could not be decrypted with the configured SEMCACHE_ENCRYPTION_KEY / SEMCACHE_PREVIOUS_ENCRYPTION_KEYS. Verify your encryption key(s).`,
                   ),
                   config.apiKey,
                 );

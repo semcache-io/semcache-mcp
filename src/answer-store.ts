@@ -13,11 +13,12 @@ import {
 } from "./config.js";
 
 const DEFAULT_CALL_TIMEOUT_MS = 10_000;
+const MAX_TIMER_MS = 2_147_483_647;
 // Unicode General Category Cc excluding \n (0x0A), \r (0x0D), \t (0x09).
 // eslint-disable-next-line no-control-regex
 const DISALLOWED_CONTROL_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
 
-function sanitizeQuestion(raw: string): string {
+export function sanitizeQuestion(raw: string): string {
   return raw.replace(DISALLOWED_CONTROL_CHARS_RE, "");
 }
 
@@ -904,7 +905,9 @@ export class AnswerStoreClient {
         });
       }
 
-      const timeoutSignal = AbortSignal.timeout(Math.max(1, Math.ceil(remaining)));
+      const timeoutSignal = AbortSignal.timeout(
+        Math.min(MAX_TIMER_MS, Math.max(1, Math.ceil(remaining))),
+      );
       const combinedSignal = callerSignal
         ? AbortSignal.any([callerSignal, timeoutSignal])
         : timeoutSignal;
@@ -1004,8 +1007,11 @@ export class AnswerStoreClient {
       opts,
       parseOk: async (resp, signal) => {
         const reqId = resp.headers.get("x-request-id") ?? undefined;
+        // Read response body outside JSON-parse try/catch so mid-body socket drops
+        // fall into the outer transport catch (retryable 503) instead of 500 (BB-291).
+        const rawText = await resp.text();
         try {
-          const decoded = await resp.json();
+          const decoded = JSON.parse(rawText);
           const obj = assertObjectResponse(decoded, reqId);
           return stripNullishFields(obj) as T;
         } catch (decodeErr) {
@@ -1535,6 +1541,143 @@ export class AnswerStoreClient {
       true,
       opts,
     );
+  }
+
+  async cacheSet(
+    cacheId: string,
+    req: {
+      bundle_id: string;
+      bundle_version?: string;
+      question: string;
+      answer: string;
+      answer_encrypted?: boolean;
+      only_if_new?: boolean;
+      if_match?: string;
+      if_revision?: number;
+      expire_in_seconds?: number;
+      expire_at?: string;
+    },
+    opts?: AnswerStoreCallOptions,
+  ): Promise<{
+    cache_id: string;
+    stored: boolean;
+    etag?: string;
+    revision?: number;
+    bundle_version?: string;
+  }> {
+    const isConditional = Boolean(
+      req.only_if_new || req.if_match !== undefined || req.if_revision !== undefined,
+    );
+    return this.postJson(
+      cacheId,
+      "set",
+      {
+        bundle_id: req.bundle_id,
+        bundle_version: req.bundle_version,
+        question: sanitizeQuestion(req.question),
+        answer: req.answer,
+        answer_encrypted: req.answer_encrypted,
+        only_if_new: req.only_if_new,
+        if_match: req.if_match,
+        if_revision: req.if_revision,
+        expire_in_seconds: req.expire_in_seconds,
+        expire_at: req.expire_at,
+      },
+      !isConditional,
+      opts,
+      crypto.randomUUID(),
+    );
+  }
+
+  async listEntries(
+    cacheId: string,
+    req: {
+      bundle_id?: string;
+      bundle_version?: string;
+      match?: string;
+      include_answers?: boolean;
+      all_versions?: boolean;
+      limit?: number;
+      cursor?: string;
+      consistent?: boolean;
+    },
+    opts?: AnswerStoreCallOptions,
+  ): Promise<{
+    cache_id: string;
+    encrypted: boolean;
+    items: Array<{
+      id: string;
+      bundle_id: string;
+      bundle_version: string;
+      question: string;
+      answer?: string;
+      answer_bytes: number;
+      etag: string;
+      revision: number;
+      trust_status?: TrustStatus;
+      verified_by?: Actor;
+      verified_at?: string;
+      verification_reason?: string;
+      provenance?: EntryProvenance;
+      hits_30d?: number;
+      pending_v2_update?: boolean;
+      created_at: string;
+      updated_at: string;
+      expires_at?: string;
+    }>;
+    next_cursor?: string;
+  }> {
+    const raw = await this.postJson<{
+      cache_id?: string;
+      encrypted?: boolean;
+      items?: Array<{
+        id: string;
+        bundle_id: string;
+        bundle_version: string;
+        question: string;
+        answer?: string;
+        answer_bytes: number;
+        etag: string;
+        revision?: number;
+        trust_status?: TrustStatus;
+        verified_by?: Actor;
+        verified_at?: string;
+        verification_reason?: string;
+        provenance?: EntryProvenance;
+        hits_30d?: number;
+        pending_v2_update?: boolean;
+        created_at: string;
+        updated_at: string;
+        expires_at?: string;
+      }>;
+      next_cursor?: string;
+    }>(
+      cacheId,
+      "entries",
+      {
+        bundle_id: req.bundle_id,
+        bundle_version: req.all_versions ? undefined : req.bundle_version,
+        match: req.match,
+        include_answers: req.include_answers,
+        all_versions: req.all_versions,
+        limit: req.limit,
+        cursor: req.cursor,
+        consistent: req.consistent,
+      },
+      true,
+      opts,
+    );
+    return {
+      cache_id: raw.cache_id ?? cacheId,
+      encrypted: Boolean(raw.encrypted),
+      items: Array.isArray(raw.items)
+        ? raw.items.map((item) => ({
+            ...item,
+            revision: item.revision ?? 1,
+          }))
+        : [],
+      ...(raw.next_cursor !== undefined ? { next_cursor: raw.next_cursor } : {}),
+    };
   }
 
   async goldenUnlock(
