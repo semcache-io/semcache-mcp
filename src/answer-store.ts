@@ -173,6 +173,40 @@ export interface TextDiffPayload {
   deleted_chars: number;
 }
 
+export interface WireCacheGetRequest {
+  bundle_id: string;
+  bundle_version?: string;
+  question: string;
+  k?: number;
+  consistent?: boolean;
+}
+
+export interface WireCacheCandidate {
+  question: string;
+  answer: string;
+  etag: string;
+  revision: number;
+  probability: number;
+  matched_by: "exact_text" | "meaning";
+  trust_status?: TrustStatus | null;
+  provenance?: EntryProvenance | null;
+}
+
+export interface WireGoldenLockMeta {
+  golden_version: string;
+  bypassed: boolean;
+}
+
+export interface WireCacheGetResponse {
+  cache_id: string;
+  encrypted: boolean;
+  served_bundle_id?: string | null;
+  served_bundle_version?: string | null;
+  golden_lock?: WireGoldenLockMeta | null;
+  candidates: WireCacheCandidate[];
+  reason?: "no_entries" | "no_match" | "unavailable" | null;
+}
+
 export interface AnswerStoreEntryRecord {
   id: string;
   bundle_id: string;
@@ -1479,6 +1513,26 @@ export class AnswerStoreClient {
         reason: req.reason,
       },
       false,
+      opts,
+    );
+  }
+
+  async cacheGet(
+    cacheId: string,
+    req: WireCacheGetRequest,
+    opts?: AnswerStoreCallOptions,
+  ): Promise<WireCacheGetResponse> {
+    return this.postJson<WireCacheGetResponse>(
+      cacheId,
+      "get",
+      {
+        bundle_id: req.bundle_id,
+        bundle_version: req.bundle_version,
+        question: sanitizeQuestion(req.question),
+        k: req.k,
+        consistent: req.consistent,
+      },
+      true,
       opts,
     );
   }

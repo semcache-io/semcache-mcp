@@ -125,6 +125,8 @@ function createAnswerStoreMockFetch() {
             ],
             entries: [
               {
+                entry_id: ENTRY_ID,
+                revision: 3,
                 question: "What is the parental leave policy?",
                 answer: "16 weeks fully paid leave.",
                 trust_status: "human_verified",
@@ -559,6 +561,8 @@ describe("Enterprise Answer Store & Golden Lock MCP tools", () => {
             golden_version: "v2",
             entries: [
               {
+                entry_id: ENTRY_ID,
+                revision: 3,
                 question: "What is the parental leave policy?",
                 trust_status: "human_verified",
                 hits_30d: 42,
@@ -1442,5 +1446,61 @@ describe("Enterprise Answer Store & Golden Lock MCP tools", () => {
       kind: "deadline_exceeded",
       status: 504,
     });
+  });
+
+  it("should validate faq_query entry_id/revision (BB-062), mark set_bundle_metadata destructive (BB-068), and block plaintext edit_entry when encrypted (BB-069)", async () => {
+    const mock = createAnswerStoreMockFetch();
+    const ring = new Keyring(Keyring.generateKey());
+    const conn = await connectClient({
+      apiKey: SECRET_API_KEY,
+      endpoint: "https://api.semcache.io",
+      defaultCacheId: CACHE_ID,
+      keyring: ring,
+      fetch: mock.fetchImpl,
+    });
+    try {
+      // BB-062: server-returned entry_id & revision pass strict MCP output schema validation
+      const faq = await conn.client.callTool({
+        name: "answer_store_faq_query",
+        arguments: { bundle_id: "policy-handbook" },
+      });
+      expect(faq.isError).not.toBe(true);
+      expect(faq.structuredContent).toMatchObject({
+        groups: [
+          {
+            entries: [
+              {
+                entry_id: ENTRY_ID,
+                revision: 3,
+                question: "What is the parental leave policy?",
+              },
+            ],
+          },
+        ],
+      });
+
+      // BB-068: answer_store_set_bundle_metadata advertises full-replacement semantics and destructiveHint: true
+      const tools = await conn.client.listTools();
+      const metaTool = tools.tools.find((t) => t.name === "answer_store_set_bundle_metadata");
+      expect(metaTool).toBeDefined();
+      expect(metaTool?.annotations?.destructiveHint).toBe(true);
+      expect(metaTool?.description).toMatch(/replaced together/i);
+
+      // BB-069: answer_store_edit_entry refuses plaintext new_answer locally when keyring is configured
+      const callsBefore = mock.recordedCalls.length;
+      const editRes = await conn.client.callTool({
+        name: "answer_store_edit_entry",
+        arguments: {
+          bundle_id: "policy-handbook",
+          original_question: "Q?",
+          new_answer: "Top secret answer that must never leave plaintext",
+        },
+      });
+      expect(editRes.isError).toBe(true);
+      expect(JSON.stringify(editRes.content)).toMatch(/SEMCACHE_ENCRYPTION_KEY/i);
+      expect(mock.recordedCalls.length).toBe(callsBefore);
+    } finally {
+      await conn.close();
+    }
   });
 });

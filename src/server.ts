@@ -352,11 +352,11 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
     async (args, ctx) => {
       try {
         const cacheId = resolveCacheId(args.cache_id, config.defaultCacheId);
-        const res = await client.get(
+        const res = await answerStore.cacheGet(
           cacheId,
           {
-            bundleId: args.bundle_id,
-            bundleVersion: args.bundle_version,
+            bundle_id: args.bundle_id,
+            bundle_version: args.bundle_version,
             question: args.question,
             k: args.k,
             consistent: args.consistent,
@@ -367,33 +367,102 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
         if (contractErr) {
           return formatToolError(new Error(contractErr), config.apiKey);
         }
-        const undecryptable = getUndecryptableCount(res);
+        const servedBundleId =
+          typeof res.served_bundle_id === "string" && res.served_bundle_id.length > 0
+            ? res.served_bundle_id
+            : undefined;
+        const servedBundleVersion =
+          typeof res.served_bundle_version === "string" && res.served_bundle_version.length > 0
+            ? res.served_bundle_version
+            : undefined;
+        const effectiveBundleId = servedBundleId ?? args.bundle_id;
+        const effectiveBundleVersion = servedBundleVersion ?? args.bundle_version ?? "default";
+
+        const mappedCandidates: Array<ReturnType<typeof mapCandidate> & {
+          trust_status?: "auto_cached" | "human_verified" | "human_edited";
+          provenance?: NonNullable<typeof res.candidates[number]["provenance"]>;
+        }> = [];
+        let undecryptable = 0;
+        for (const raw of res.candidates ?? []) {
+          let answer = raw.answer;
+          if (res.encrypted && config.keyring) {
+            try {
+              answer = await decryptAnswer(
+                config.keyring,
+                {
+                  cacheId,
+                  bundleId: effectiveBundleId,
+                  bundleVersion: effectiveBundleVersion,
+                  question: raw.question,
+                },
+                decodeBase64(raw.answer),
+              );
+            } catch {
+              undecryptable++;
+              continue;
+            }
+          }
+          mappedCandidates.push({
+            question: raw.question,
+            answer,
+            etag: raw.etag,
+            revision: raw.revision,
+            probability: raw.probability,
+            matched_by: raw.matched_by,
+            ...(raw.trust_status ? { trust_status: raw.trust_status } : {}),
+            ...(raw.provenance ? { provenance: raw.provenance } : {}),
+          });
+        }
+
         if (
           undecryptable > 0 ||
           (res.encrypted &&
             Boolean(config.keyring) &&
-            res.candidates.length === 0 &&
+            mappedCandidates.length === 0 &&
             res.reason === undefined)
         ) {
           return formatToolError(
             new Error(
-              "Cache matched encrypted answer(s), but decryption failed with the configured SEMCACHE_ENCRYPTION_KEY / SEMCACHE_PREVIOUS_ENCRYPTION_KEYS. Verify your encryption key(s).",
+              "Cache matched encrypted answer(s), but decryption failed with the configured SEMCACHE_ENCRYPTION_KEY / SEMCACHE_PREVIOUS_ENCRYPTION_KEYS (encryption key mismatch or bundle/version AAD binding mismatch). Verify your encryption key(s) and bundle version.",
             ),
             config.apiKey,
           );
         }
-        const reason = normalizeMissReason(res.reason);
+        const reason = normalizeMissReason(res.reason ?? undefined);
+        const goldenLock = res.golden_lock ?? undefined;
         const structured = {
-          hit: res.candidates.length > 0,
-          cache_id: res.cacheId,
+          hit: mappedCandidates.length > 0,
+          cache_id: res.cache_id,
           encrypted: res.encrypted,
+          ...(servedBundleId !== undefined ? { served_bundle_id: servedBundleId } : {}),
+          ...(servedBundleVersion !== undefined
+            ? { served_bundle_version: servedBundleVersion }
+            : {}),
+          ...(goldenLock !== undefined ? { golden_lock: goldenLock } : {}),
           ...(reason !== undefined ? { reason } : {}),
-          candidates: res.candidates.map(mapCandidate),
+          candidates: mappedCandidates,
         };
+        const bundleDiffers = servedBundleId !== undefined && servedBundleId !== args.bundle_id;
+        const versionDiffers =
+          servedBundleVersion !== undefined &&
+          ((args.bundle_version !== undefined && servedBundleVersion !== args.bundle_version) ||
+            (args.bundle_version === undefined && goldenLock !== undefined && !goldenLock.bypassed));
+        const routingNote =
+          bundleDiffers || versionDiffers
+            ? `; served ${effectiveBundleId}@${effectiveBundleVersion}${
+                goldenLock && !goldenLock.bypassed ? " via Golden Lock" : ""
+              }${
+                args.bundle_version !== undefined &&
+                servedBundleVersion !== undefined &&
+                servedBundleVersion !== args.bundle_version
+                  ? `, requested ${args.bundle_version}`
+                  : ""
+              }`
+            : "";
         const text = structured.hit
           ? structured.candidates.length > 1
-            ? `Cache HIT (${structured.candidates[0]!.matched_by}): ${structured.candidates[0]!.answer}\n${JSON.stringify(structured, null, 2)}`
-            : `Cache HIT (${structured.candidates[0]!.matched_by}): ${structured.candidates[0]!.answer}`
+            ? `Cache HIT (${structured.candidates[0]!.matched_by}${routingNote}): ${structured.candidates[0]!.answer}\n${JSON.stringify(structured, null, 2)}`
+            : `Cache HIT (${structured.candidates[0]!.matched_by}${routingNote}): ${structured.candidates[0]!.answer}`
           : formatMissText(reason);
         return {
           content: [{ type: "text", text }],
@@ -1284,6 +1353,14 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
               config.apiKey,
             );
           }
+          if (config.keyring && args.new_answer !== undefined) {
+            return formatToolError(
+              new Error(
+                "Refusing to send plaintext new_answer because a local encryption key (SEMCACHE_ENCRYPTION_KEY) is configured. answer_store_edit_entry does not support client-side encrypted answer updates; use cache_set to store a locally encrypted answer instead.",
+              ),
+              config.apiKey,
+            );
+          }
           const cacheId = resolveCacheId(args.cache_id, config.defaultCacheId);
           const res = await answerStore.editEntry(
             cacheId,
@@ -1311,14 +1388,14 @@ export function createSemcacheMcpServer(config: SemcacheMcpConfig): McpServer {
     server.registerTool(
       "answer_store_set_bundle_metadata",
       {
-        title: "Set bundle metadata and document manifest",
+        title: "Replace bundle metadata and document manifest",
         description:
-          "Upsert human-readable metadata (title, description, tags, owner_team) and optional version metadata (version_label, change_note, metadata-only source documents manifest) for a bundle.",
+          "Replace bundle-level catalog metadata (title, description, tags, owner_team — all four catalog fields are replaced together; any omitted field clears its existing value) and optionally update version metadata (version_label, change_note, metadata-only source documents manifest) for a bundle.",
         inputSchema: answerStoreSetBundleMetadataInputSchema,
         outputSchema: answerStoreSetBundleMetadataOutputSchema,
         annotations: {
           readOnlyHint: false,
-          destructiveHint: false,
+          destructiveHint: true,
           idempotentHint: true,
           openWorldHint: true,
         },

@@ -136,7 +136,7 @@ Every tool defines both a typed JSON `inputSchema` and `outputSchema` and return
 | `answer_store_bundle_aliases` | Read-only | List active bundle redirect aliases (`source_bundle_id` -> `target_bundle_id`) |
 | `answer_store_verify_entry` | Write / Governance | Mark a stored entry `human_verified` with optional audit rationale |
 | `answer_store_edit_entry` | Write / Governance | Edit canonical question wording and/or answer text with meaning-equivalence and sibling-collision checks |
-| `answer_store_set_bundle_metadata` | Write / Governance | Upsert bundle title, description, tags, `owner_team`, version labels, change notes, and source document manifests |
+| `answer_store_set_bundle_metadata` | Destructive / Governance | Replace all four bundle catalog fields (`title`, `description`, `tags`, `owner_team` — omitted fields clear existing values) and optional version labels, change notes, and source document manifests |
 | `golden_lock_lock` | Write / Governance | Pin a bundle to a baseline `bundle_version` as its active Golden version |
 | `golden_lock_freeze` | Write / Governance | Freeze a staged candidate version for review and return its immutable `version_hash` |
 | `golden_lock_unfreeze` | Write / Governance | Unfreeze a candidate version so additional edits or entries can be staged |

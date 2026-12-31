@@ -1,6 +1,6 @@
 import { Client, InMemoryTransport, type VersionNegotiationMode } from "@modelcontextprotocol/client";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
-import { Keyring } from "@semcache/sdk";
+import { Keyring, encodeBase64, encryptAnswer } from "@semcache/sdk";
 import { describe, expect, it } from "vitest";
 import { createSemcacheMcpServer, type SemcacheMcpConfig } from "../../src/index.js";
 
@@ -957,6 +957,104 @@ describe("@semcache/mcp server (MCP 2026-07-28 + 2025-11-25)", () => {
       expect(captured[3]!.body.if_revision).toBe(3);
     } finally {
       await conn.close();
+    }
+  });
+
+  it("should surface served_bundle_version and golden_lock on cache_get (BB-066) and decrypt locked encrypted answers using served version (BB-067)", async () => {
+    const ring = new Keyring(Keyring.generateKey());
+    const sealed = encodeBase64(
+      await encryptAnswer(
+        ring,
+        {
+          cacheId: CACHE_ID,
+          bundleId: "policy",
+          bundleVersion: "v1",
+          question: "Refund window?",
+        },
+        "30 days (approved v1)",
+      ),
+    );
+
+    const lockedFetch: typeof globalThis.fetch = async () =>
+      jsonResp({
+        cache_id: CACHE_ID,
+        encrypted: true,
+        served_bundle_id: "policy",
+        served_bundle_version: "v1",
+        golden_lock: { golden_version: "v1", bypassed: false },
+        candidates: [
+          {
+            question: "Refund window?",
+            answer: sealed,
+            etag: "etag-v1",
+            revision: 1,
+            probability: 1.0,
+            matched_by: "exact_text",
+            trust_status: "human_verified",
+            provenance: { agent: "policy-curator" },
+          },
+        ],
+      });
+
+    // Asking for v2 on a Golden-Locked encrypted bundle v1 decrypts cleanly and reports served v1!
+    const conn = await connectClient({
+      apiKey: "semc_test",
+      endpoint: "https://api.semcache.io",
+      defaultCacheId: CACHE_ID,
+      keyring: ring,
+      fetch: lockedFetch,
+    });
+    try {
+      const hit = await conn.client.callTool({
+        name: "cache_get",
+        arguments: {
+          bundle_id: "policy",
+          bundle_version: "v2",
+          question: "Refund window?",
+        },
+      });
+      expect(hit.isError).not.toBe(true);
+      expect(hit.structuredContent).toMatchObject({
+        hit: true,
+        served_bundle_id: "policy",
+        served_bundle_version: "v1",
+        golden_lock: { golden_version: "v1", bypassed: false },
+        candidates: [
+          {
+            answer: "30 days (approved v1)",
+            trust_status: "human_verified",
+            provenance: { agent: "policy-curator" },
+          },
+        ],
+      });
+      const hitText = (hit.content as Array<{ type: string; text?: string }>)[0]?.text ?? "";
+      expect(hitText).toContain("served policy@v1 via Golden Lock, requested v2");
+    } finally {
+      await conn.close();
+    }
+
+    // Wrong key error mentions both key mismatch and bundle/version binding mismatch.
+    const badConn = await connectClient({
+      apiKey: "semc_test",
+      endpoint: "https://api.semcache.io",
+      defaultCacheId: CACHE_ID,
+      keyring: new Keyring(Keyring.generateKey()),
+      fetch: lockedFetch,
+    });
+    try {
+      const errRes = await badConn.client.callTool({
+        name: "cache_get",
+        arguments: {
+          bundle_id: "policy",
+          bundle_version: "v2",
+          question: "Refund window?",
+        },
+      });
+      expect(errRes.isError).toBe(true);
+      const errText = JSON.stringify(errRes.content);
+      expect(errText).toMatch(/binding mismatch/i);
+    } finally {
+      await badConn.close();
     }
   });
 });

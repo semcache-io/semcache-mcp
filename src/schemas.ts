@@ -71,6 +71,13 @@ export const candidateSchema = z.object({
   revision: z.number().int(),
   probability: z.number(),
   matched_by: z.enum(["exact_text", "meaning"]),
+  trust_status: trustStatusSchema.optional(),
+  provenance: entryProvenanceSchema.optional(),
+});
+
+export const goldenLockMetaSchema = z.object({
+  golden_version: z.string(),
+  bypassed: z.boolean(),
 });
 
 // --- cache_get ---
@@ -101,6 +108,9 @@ export const cacheGetOutputSchema = z.object({
   hit: z.boolean(),
   cache_id: z.string(),
   encrypted: z.boolean(),
+  served_bundle_id: z.string().optional(),
+  served_bundle_version: z.string().optional(),
+  golden_lock: goldenLockMetaSchema.optional(),
   reason: z.enum(["no_entries", "no_match", "unavailable"]).optional(),
   candidates: z.array(candidateSchema),
 });
@@ -414,6 +424,8 @@ export const pendingVersionSummarySchema = z.object({
 // --- answer_store_faq_query ---
 
 export const livingFaqEntrySchema = z.object({
+  entry_id: z.string().optional(),
+  revision: z.number().int().nonnegative().optional(),
   question: z.string(),
   answer: z.string(),
   trust_status: trustStatusSchema,
@@ -763,10 +775,22 @@ export const answerStoreSetBundleMetadataInputSchema = z.object({
     .min(1)
     .optional()
     .describe("Optional bundle version when updating version_label, change_note, or documents manifest."),
-  title: z.string().optional().describe("Human-readable bundle title."),
-  description: z.string().optional().describe("Bundle description."),
-  tags: z.array(z.string()).optional().describe("Optional tags for Living FAQ filtering."),
-  owner_team: z.string().optional().describe("Owning team name for governance and Living FAQ filtering."),
+  title: z
+    .string()
+    .optional()
+    .describe("Human-readable bundle title. Catalog fields (title, description, tags, owner_team) are replaced together; omitting title clears any existing title."),
+  description: z
+    .string()
+    .optional()
+    .describe("Bundle description. Replaced together with title, tags, and owner_team; omitting description clears any existing description."),
+  tags: z
+    .array(z.string())
+    .optional()
+    .describe("Tags for Living FAQ filtering. Replaced together with title, description, and owner_team; omitting tags clears existing tags."),
+  owner_team: z
+    .string()
+    .optional()
+    .describe("Owning team name for governance and Living FAQ filtering. Replaced together with title, description, and tags; omitting owner_team clears any existing owner_team."),
   version_label: z.string().optional().describe("Human-readable label for bundle_version (for example 'Q4 2026 Policy')."),
   change_note: z.string().optional().describe("Release/change note for bundle_version."),
   documents: z
